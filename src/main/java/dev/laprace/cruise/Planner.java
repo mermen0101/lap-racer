@@ -94,6 +94,7 @@ public final class Planner {
 			steer = turnControl(want, yaw, turn, floor.friction(x, z));
 			thrust = Math.abs(wrap(want - yaw)) < 30.0 ? THRUST_MAX : 0.0;
 			prevO = -1;
+			dev.laprace.Perf.add(lost ? "ap lost" : "ap moving off", 0); // (counted: no rollouts on this path)
 			return;
 		}
 		double best = Double.MAX_VALUE;

@@ -29,8 +29,10 @@ public final class PitGuide {
 	}
 
 	public static void render(LevelRenderContext ctx) {
+		long t0 = System.nanoTime();
 		try {
 			draw(ctx);
+			dev.laprace.Perf.add("pit guide", System.nanoTime() - t0);
 		} catch (RuntimeException e) {
 			LapRaceClient.LOG.warn("pit box guide: {}", e.toString());
 		}

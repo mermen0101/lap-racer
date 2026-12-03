@@ -12,8 +12,10 @@ package dev.laprace.common;
  * </ol>
  * Then the mod opens the WebSocket {@code /ws/client?token=TOKEN} and sends JSON messages ({@code "t"} = type):
  * <ul>
- * <li>{@code {"t":"hello","v":VERSION,"mod":"0.1.0","others":true}} - others: send me everyone's position (Ice Racer's
- * chase)</li>
+ * <li>{@code {"t":"hello","v":VERSION,"mod":"0.1.0","others":true,"othersAll":true}} - others: send me the others'
+ * positions - those within 160 blocks in full (engine too) every time, far ones only if we race with them (or we are a
+ * kill-a-car), slim, every fifth time, nothing when there is nobody; othersAll (Ice Racer's chase): everyone, in full,
+ * every time. Each "others" message holds only some of them: the mod merges them (gone after 3 s)</li>
  * <li>{@code {"t":"jam","target":UUID|null}} - kill-a-car only (others are ignored): jam that player's radio / stop</li>
  * <li>{@code {"t":"pos","x":..,"y":..,"z":..,"yaw":..,"v":m/s,"track":"route3"|null,"boat":true,"thr":0..1,"brk":0..1,
  * "gear":1..8,"ts":epoch ms when taken}} - 10 times a second</li>

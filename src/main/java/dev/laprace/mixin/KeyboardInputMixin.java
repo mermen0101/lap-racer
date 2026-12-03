@@ -25,6 +25,8 @@ public abstract class KeyboardInputMixin extends ClientInput {
 			}
 			// driving by hand in the pit lane: no faster than the pit limit
 			this.keyPresses = dev.laprace.cruise.PitLimiter.apply(mc.player, this.keyPresses);
+			// the black flag on us: no getting out; parked in the box, held there until the floor drops
+			this.keyPresses = dev.laprace.ExecutionCam.hold(this.keyPresses);
 			// an empty tank: no throttle and no reverse, the steering alone
 			if (dev.laprace.Engine.empty() && (this.keyPresses.forward() || this.keyPresses.backward())) {
 				var k = this.keyPresses;

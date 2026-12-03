@@ -44,6 +44,13 @@ public final class RaceSession {
 	public Phase phase = Phase.PRACTICE;
 	/** Client ticks since the world was joined (not counted while paused). */
 	public long now;
+	/** When the last tick ran (System.nanoTime): the time between ticks, for gaps to the millisecond. */
+	private long tickNanos = System.nanoTime();
+
+	/** now, in ticks, with the part of a tick gone since (a gap then shows every millisecond, not 50 ms steps). */
+	public double nowExact() {
+		return now + Math.clamp((System.nanoTime() - tickNanos) / 50_000_000.0, 0, 1);
+	}
 	public final Map<UUID, Racer> racers = new HashMap<>();
 	public List<Racer> order = new ArrayList<>();
 	public Racer self;
@@ -205,6 +212,10 @@ public final class RaceSession {
 
 	/** The race now running is the server's (its drivers only, its laps; the R key does not stop it). */
 	public boolean serverRace;
+	/** The server's race is stopped by the red flag: no lap counts meanwhile (the lap then is lost, as on the server). */
+	public boolean redFlag;
+	/** A restart after the red flag: each driver's laps (lower-case name) to carry on from at the lights. */
+	private java.util.Map<String, Integer> restartLaps;
 	/** The server's race by time: when its time is up (our clock, ms; 0 = by laps). */
 	public long raceEndWall;
 	/** Its drivers' names, lower case. */
@@ -247,6 +258,20 @@ public final class RaceSession {
 		return true;
 	}
 
+	/** After the red flag: a standing restart from the grid - its lights, then each car's laps go on from the server's count. */
+	public void restartServerRace(Minecraft mc, java.util.Map<String, Integer> laps) {
+		if (!serverRace || track == null) {
+			return;
+		}
+		restartLaps = laps;
+		redFlag = false;
+		finishedCount = 0;
+		leaderFinishTick = -1;
+		phase = Phase.COUNTDOWN;
+		countdownEnd = now + WAITING;
+		lightsFrom = -1;
+	}
+
 	/** The lights: out goInMs from now. */
 	public void serverCountdown(long goInMs) {
 		if (phase == Phase.COUNTDOWN) {
@@ -272,6 +297,8 @@ public final class RaceSession {
 	/** The server's race was cancelled (or left): back to practice. */
 	public void endServerRace() {
 		serverRace = false;
+		redFlag = false;
+		restartLaps = null;
 		raceEndWall = 0;
 		serverDrivers = java.util.Set.of();
 		if (phase == Phase.COUNTDOWN || phase == Phase.RUNNING) {
@@ -324,7 +351,11 @@ public final class RaceSession {
 				gridBehind.add(r.id);
 			}
 			r.markTimeline(r.progress(track.length), track.length, now, r.progress(track.length), now);
+			if (restartLaps != null) {
+				r.lapsDone = restartLaps.getOrDefault(r.name.toLowerCase(java.util.Locale.ROOT), 0); // (a restart: the laps go on)
+			}
 		}
+		restartLaps = null;
 		finalLapTick = raceLaps == 1 ? now : -1;
 		sound(mc, SoundEvents.NOTE_BLOCK_PLING, 2.0f);
 	}
@@ -342,6 +373,7 @@ public final class RaceSession {
 			return;
 		}
 		now++;
+		tickNanos = System.nanoTime();
 		popups.removeIf(p -> p.until < now);
 		messages.removeIf(m -> m.until() < now);
 
@@ -370,6 +402,10 @@ public final class RaceSession {
 		Set<UUID> seen = new HashSet<>();
 		for (Entity e : mc.level.entitiesForRendering()) {
 			if (!(e instanceof AbstractBoat boat)) {
+				continue;
+			}
+			// our own client-only cars (the best-lap ghost, the judges' replay) are no racers
+			if (Ghost.isGhost(boat) || dev.laprace.replay.Replay.isReplayBoat(boat) || Trainer.isBot(boat)) {
 				continue;
 			}
 			// the racer is the player in the boat (a pig or any other mob in a boat is not a racer)
@@ -423,6 +459,7 @@ public final class RaceSession {
 			update(mc, r, bx, bz);
 			pitCheck(mc, r, boat);
 		}
+		remoteRacers(mc, seen);
 		self = null;
 		for (Iterator<Racer> it = racers.values().iterator(); it.hasNext(); ) {
 			Racer r = it.next();
@@ -529,6 +566,62 @@ public final class RaceSession {
 		}
 	}
 
+	/** The last sample of our server's feed taken for each racer out of sight (its time), so each is taken once. */
+	private final java.util.Map<UUID, Long> remoteTs = new java.util.HashMap<>();
+
+	/**
+	 * A server race: the drivers out of sight (beyond the render distance, or never near us) moved along by our
+	 * server's feed of everyone's positions (10 a second), so the board has the whole field. Those in sight keep the
+	 * world's own positions (finer).
+	 */
+	private void remoteRacers(Minecraft mc, Set<UUID> seen) {
+		if (!serverRace) {
+			remoteTs.clear();
+			return;
+		}
+		dev.laprace.net.Backend.wantOthers();
+		long wall = System.currentTimeMillis();
+		for (dev.laprace.net.Backend.Other o : dev.laprace.net.Backend.others()) {
+			if (!o.boat() || o.name() == null || !track.name.equals(o.track()) || wall - o.arrived() > 3000
+					|| !serverDrivers.contains(o.name().toLowerCase(java.util.Locale.ROOT))) {
+				continue;
+			}
+			UUID id;
+			try {
+				id = UUID.fromString(o.uuid());
+			} catch (IllegalArgumentException e) {
+				continue;
+			}
+			if (seen.contains(id)) {
+				continue;
+			}
+			seen.add(id);
+			Racer r = racers.get(id);
+			if (r == null) {
+				track.project(o.x(), o.z(), -1, proj);
+				r = new Racer(id, o.name(), false, COLORS[Math.floorMod(id.hashCode(), COLORS.length)]);
+				r.resetTiming(sectorCount(), buckets());
+				r.idx = proj.idx;
+				r.s = proj.s;
+				r.off = proj.off;
+				r.px = r.prevX = o.x();
+				r.pz = r.prevZ = o.z();
+				r.lastSeen = now;
+				r.player = true;
+				racers.put(id, r);
+				remoteTs.put(id, o.ts());
+				continue;
+			}
+			Long was = remoteTs.put(id, o.ts());
+			if (was != null && was == o.ts()) {
+				r.lastSeen = now; // (no new sample this tick: still there)
+				continue;
+			}
+			update(mc, r, o.x(), o.z());
+			r.speed = o.v();
+		}
+	}
+
 	private void update(Minecraft mc, Racer r, double bx, double bz) {
 		double L = track.length;
 		r.prevX = r.px;
@@ -546,6 +639,11 @@ public final class RaceSession {
 		r.idx = proj.idx;
 		r.off = proj.off;
 		double s1 = proj.s;
+		if (Math.abs(s1 - s0) > 40 && Math.abs(s1 - s0) < L - 40 && PitLane.near(track, bx, bz, 6)) {
+			// on the pit lane where it runs far from the track: the track's projection jumped to another piece of it -
+			// where along the lap the car is comes from the lane instead
+			s1 = PitLane.of(track).trackS(bx, bz, L);
+		}
 		double ds = s1 - s0;
 		boolean forwardWrap = false, backWrap = false;
 		if (ds < -L / 2) {
@@ -581,8 +679,8 @@ public final class RaceSession {
 			r.maxLapOffset = Math.max(r.maxLapOffset, r.lapOffset);
 			return;
 		}
-		if (r.off > cfg().offTrackDistance && phase == Phase.PRACTICE) {
-			r.lapStart = -1; // far off the track: that lap does not count
+		if (r.off > cfg().offTrackDistance && phase == Phase.PRACTICE && !PitLane.near(track, bx, bz, cfg().offTrackDistance)) {
+			r.lapStart = -1; // far off the track (the pit lane is part of it): that lap does not count
 		}
 
 		double t0 = now - 1, t1 = now;
@@ -680,6 +778,16 @@ public final class RaceSession {
 		if (gridBehind.remove(r.id)) {
 			// started behind the line: this pass only starts lap 1 (timed from GO)
 			r.sectorReached = 0;
+			return;
+		}
+		if (redFlag && phase == Phase.RUNNING) {
+			// the red flag: no lap counts; the next one is timed from here
+			r.lapStart = t;
+			r.lapStartMs = System.currentTimeMillis() - Math.round((now - t) * 50);
+			r.sectorStart = t;
+			r.sectorReached = 0;
+			Arrays.fill(r.sectors, -1);
+			Arrays.fill(r.lapLine, -1);
 			return;
 		}
 		boolean valid = r.lapStart >= 0 && r.sectorReached == n - 1 && r.sectorStart >= 0;
@@ -818,10 +926,6 @@ public final class RaceSession {
 		} else {
 			sound(mc, SoundEvents.NOTE_BLOCK_PLING, 1.2f);
 		}
-		if (cfg().chatLapTimes) {
-			Notify.chat(mc, Component.translatable("laprace.msg.lap", self.lapsDone, Fmt.time(lap),
-					pbLap > 0 ? Fmt.time(pbLap) : "-"));
-		}
 	}
 
 	private void checkRaceEnd(Minecraft mc) {
@@ -844,13 +948,6 @@ public final class RaceSession {
 			phase = Phase.FINISHED;
 			resultsUntil = now + cfg().resultsSeconds * 20L;
 			sortBoard();
-			StringBuilder sb = new StringBuilder();
-			for (Racer r : order) {
-				sb.append('\n').append(r.dnf ? "DNF" : "P" + r.finishPlace).append("  ").append(r.name).append("  ")
-						.append(r.dnf ? "" : Fmt.time((r.finishTick - goTick) / 20.0))
-						.append(r.bestLap > 0 ? "  (best " + Fmt.time(r.bestLap) + ")" : "");
-			}
-			Notify.chat(mc, Component.translatable("laprace.msg.results").append(sb.toString()));
 		}
 	}
 
@@ -929,11 +1026,11 @@ public final class RaceSession {
 		double pa = ref.finished ? Double.MAX_VALUE : ref.progress(L);
 		if (!ref.finished && pa - pr >= L) {
 			int laps = (int) ((pa - pr) / L);
-			return "+" + laps + (laps == 1 ? " LAP" : " LAPS");
+			return "+" + Fmt.laps(laps);
 		}
 		double ta = ref.timeAt(pr, L);
 		if (!Double.isNaN(ta)) {
-			return Fmt.delta((now - ta) / 20.0);
+			return Fmt.delta((nowExact() - ta) / 20.0);
 		}
 		if (phase == Phase.COUNTDOWN) {
 			return "";

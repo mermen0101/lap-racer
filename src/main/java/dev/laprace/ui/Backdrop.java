@@ -11,8 +11,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The background of a window, as the site's: soft glows in the theme's accent, and two of the routes faint, half out of
- * the window, with a light running round each, its trail fading behind it. Drawn inside the card, under its content.
+ * The background of a window, as the site's: soft glows in the theme's accent, and two of the routes faint (one above
+ * the other, never crossing), partly out of the window, with a light running round each, its trail fading behind it. Drawn inside the card, under its content.
  */
 public final class Backdrop {
 	private static final Baked GLOW = new Baked("ui_glow");
@@ -46,8 +46,10 @@ public final class Backdrop {
 		float in = 8 * Ui.theme.round() * 0.3f;
 		g.enableScissor(Math.round(x + in), Math.round(y + in), Math.round(x + w - in), Math.round(y + h - in));
 		float big = Math.max(w, h);
-		glow(g, x + w * 0.85f, y + h * 0.05f, big * 0.55f, accent | (light ? 0x12 : 0x2C) << 24, k);
-		glow(g, x + w * 0.05f, y + h * 1.0f, big * 0.45f, accent | (light ? 0x0A : 0x1A) << 24, k);
+		if (Ui.theme.backdrop() >= 2) { // (the soft glows: only the themes that want them)
+			glow(g, x + w * 0.85f, y + h * 0.05f, big * 0.55f, accent | (light ? 0x12 : 0x2C) << 24, k);
+			glow(g, x + w * 0.05f, y + h * 1.0f, big * 0.45f, accent | (light ? 0x0A : 0x1A) << 24, k);
+		}
 		if (routes) {
 			routes(g, x, y, w, h, k, accent, light);
 		}
@@ -110,7 +112,7 @@ public final class Backdrop {
 		return null;
 	}
 
-	/** The routes placed in the card: the first large, its right part out of the card; the second low on the left. */
+	/** The routes placed in the card: the first high, its right part out of the card; the second below it, its bottom out. */
 	private static void layout(float cx, float cy, float cw, float ch) {
 		Object key = List.of(cx, cy, cw, ch, RaceSession.INSTANCE.tracks.size());
 		if (key.equals(sidesKey)) {
@@ -125,9 +127,10 @@ public final class Backdrop {
 			if (t == null || t.size() < 3) {
 				continue;
 			}
-			float boxW = i == 0 ? cw * 0.50f : cw * 0.38f, boxH = i == 0 ? ch * 0.80f : ch * 0.55f;
-			float bx = i == 0 ? cx + cw - boxW * 0.75f : cx + cw * 0.50f;
-			float by = i == 0 ? cy - ch * 0.08f : cy + ch - boxH * 0.65f;
+			// the two in boxes that never meet (one above the other), so their lines never cross
+			float boxW = i == 0 ? cw * 0.50f : cw * 0.40f, boxH = i == 0 ? ch * 0.62f : ch * 0.52f;
+			float bx = i == 0 ? cx + cw - boxW * 0.75f : cx + cw * 0.52f;
+			float by = i == 0 ? cy - ch * 0.10f : cy + ch * 0.58f;
 			double sx = t.maxX - t.minX, sz = t.maxZ - t.minZ;
 			double sc = Math.min(boxW / Math.max(1, sx), boxH / Math.max(1, sz));
 			float w = (float) (sx * sc), h = (float) (sz * sc);

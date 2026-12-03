@@ -48,14 +48,29 @@ public final class CarRenderer {
 		return name;
 	}
 
+	/** Boat (entity id) -> who drove it last: an empty car keeps its driver's look. */
+	private static final java.util.Map<Integer, String> OWNER = new java.util.concurrent.ConcurrentHashMap<>();
+
+	/** A client-only car (a replay's) driven by this player: drawn in their livery. */
+	public static void owner(int boatId, String name) {
+		OWNER.put(boatId, name);
+	}
+
 	/** When the boat's render state is filled (every frame). */
 	public static void extract(AbstractBoat boat, BoatRenderState state, float partial) {
 		CarState c = ((CarState.Holder) state).laprace$car();
 		Minecraft mc = Minecraft.getInstance();
 		Entity rider = boat.getFirstPassenger();
+		// whose car it is: its driver; empty, the last one who drove it (got out: it stays theirs), else nobody's
+		String driver = rider instanceof net.minecraft.world.entity.player.Player pl ? pl.getGameProfile().name() : null;
+		if (driver != null) {
+			OWNER.put(boat.getId(), driver);
+		} else {
+			driver = OWNER.get(boat.getId());
+		}
+		boolean ours = mc.player != null && driver != null && driver.equalsIgnoreCase(mc.player.getGameProfile().name());
 		// the kill-a-car has a car of its own: the red safety car (everyone sees it so)
-		boolean safety = rider instanceof net.minecraft.world.entity.player.Player pl
-				&& (pl == mc.player ? dev.laprace.net.Backend.killACar() : dev.laprace.net.Backend.killACar(pl.getGameProfile().name()));
+		boolean safety = driver != null && (ours ? dev.laprace.net.Backend.killACar() : dev.laprace.net.Backend.killACar(driver));
 		c.model = safety && F1Model.get(F1Model.SAFETY) != null ? F1Model.SAFETY : F1Model.F1;
 		c.ghost = dev.laprace.Ghost.isGhost(boat);
 		c.draw = LapConfig.INSTANCE.carModel && F1Model.get(c.model) != null;
@@ -66,9 +81,8 @@ public final class CarRenderer {
 			c.car = Identifier.fromNamespaceAndPath(LapRaceClient.MOD_ID, "textures/entity/safetycar/red.png");
 			c.glow = Identifier.fromNamespaceAndPath(LapRaceClient.MOD_ID, "textures/entity/safetycar/red_e.png");
 		} else {
-			// each car in its own driver's livery (as the server tells; ours as we chose)
-			String who = rider instanceof net.minecraft.world.entity.player.Player pl ? pl.getGameProfile().name() : null;
-			Identifier[] lv = Liveries.of(who, rider == mc.player || rider == null);
+			// each car in its own driver's livery (as the server tells; ours as we chose); nobody's: the plain one
+			Identifier[] lv = driver == null ? Liveries.plain() : Liveries.of(driver, ours);
 			c.car = lv[0];
 			c.glow = lv[1];
 		}
@@ -122,6 +136,18 @@ public final class CarRenderer {
 			c.gear = Engine.gear;
 			c.rpm = (float) Engine.rpm;
 			c.fuel = Engine.fuelOn() ? (float) Math.clamp(Engine.fuel / Engine.MAX_FUEL, 0, 1) : 1;
+			// our electronics failing: the wheel's display lies as the HUD does; rebooting: dark (zeros)
+			if (dev.laprace.net.Breakdown.rebooting()) {
+				c.speed = 0;
+				c.gear = 1;
+				c.rpm = 0;
+				c.fuel = 0;
+			} else if (dev.laprace.net.Breakdown.glitch()) {
+				c.speed = (int) Math.min(99, dev.laprace.net.Breakdown.lie(mps, 40, 0));
+				c.gear = (int) Math.clamp(Math.round(dev.laprace.net.Breakdown.lie(c.gear, 6, 2)), 1, 8);
+				c.rpm = (float) dev.laprace.net.Breakdown.lie(c.rpm, 7000, 1);
+				c.fuel = (float) Math.clamp(dev.laprace.net.Breakdown.lie(c.fuel, 0.7, 3), 0, 1);
+			}
 		} else {
 			// someone else's car: the same gearbox, from the speed alone
 			c.gear = Engine.gearFor(mps);

@@ -132,9 +132,14 @@ public final class Racer {
 
 	/** Tick at which this racer reached race progress p, or NaN if it has not (or we did not see it). */
 	public double timeAt(double p, double length) {
-		int k = (int) Math.floor((p + length) / BUCKET);
+		double at = (p + length) / BUCKET;
+		int k = (int) Math.floor(at);
 		if (k < 0 || k > timelineMax || timelineMax < 0) {
 			return Double.NaN;
+		}
+		// between two samples: in proportion (else a gap jumps every 4 blocks)
+		if (k + 1 <= timelineMax && !Double.isNaN(timeline[k + 1]) && timeline[k + 1] >= timeline[k]) {
+			return timeline[k] + (timeline[k + 1] - timeline[k]) * (at - k);
 		}
 		return timeline[k];
 	}

@@ -79,10 +79,17 @@ public final class Hud {
 	private static final Baked MAP = new Baked("map");
 	private static final Baked ARROW = new Baked("arrow");
 	private static final Baked ARROW_OTHER = new Baked("arrow_other");
+	private static final Baked ARROW_GHOST = new Baked("arrow_ghost");
 	private static final Arcs ARC_WHITE = new Arcs("arc_white", Gauges.DIAL_R, Gauges.ARC_W, 0xFFF6F6F6);
 	private static final Arcs ARC_RED = new Arcs("arc_red", Gauges.DIAL_R, Gauges.ARC_W, 0xFFE8302A);
 	private static final Arcs SUB_ARC = new Arcs("sub_arc", Gauges.SUB_R, Gauges.SUB_W, 0xFFF6F6F6);
 	private static final Arcs SUB_ARC_RED = new Arcs("sub_arc_red", Gauges.SUB_R, Gauges.SUB_W, 0xFFE8302A);
+	/** The fuel page's open ring: its track, the tank (white; gold under 4 laps; red under 2 laps or 20 %). */
+	private static final float FUEL_R = 15, FUEL_W = 2.2f;
+	private static final Arcs FUEL_TRACK = new Arcs("fuel_track", FUEL_R, FUEL_W, 0x40FFFFFF);
+	private static final Arcs FUEL_ARC = new Arcs("fuel_arc", FUEL_R, FUEL_W, 0xFFF2F2F2);
+	private static final Arcs FUEL_ARC_GOLD = new Arcs("fuel_arc_gold", FUEL_R, FUEL_W, 0xFFFFC21A);
+	private static final Arcs FUEL_ARC_RED = new Arcs("fuel_arc_red", FUEL_R, FUEL_W, 0xFFE8302A);
 	private static final Arcs COUNT_RING = new Arcs("count_ring", 24, 1.4, 0xF0FFFFFF);
 
 	// numbers (cap heights in units, measured on GT)
@@ -99,7 +106,7 @@ public final class Hud {
 	private static final GlyphAtlas COUNT = new GlyphAtlas("count", Labels.DIGITS, 16, 1.1, 0.3);
 
 	/** Screen pixels per layout unit in the frame being drawn. */
-	private static double K = 3;
+	static double K = 3;
 
 	private static double[] mapFit;
 	private static Track mapTrack;
@@ -120,7 +127,7 @@ public final class Hud {
 	private static String trLang = "";
 
 	/** Translated text; plain keys are cached (they are asked for every frame), cleared when the language changes. */
-	private static String tr(String key, Object... args) {
+	static String tr(String key, Object... args) {
 		if (args.length > 0) {
 			return Component.translatable(key, args).getString();
 		}
@@ -135,7 +142,7 @@ public final class Hud {
 	// ------------------------------------------------------------------ drawing helpers
 
 	/** A word / label, top of its capitals at y. */
-	private static double label(GuiGraphicsExtractor g, String s, String font, double cap, float x, float y, int align, int color) {
+	static double label(GuiGraphicsExtractor g, String s, String font, double cap, float x, float y, int align, int color) {
 		return Labels.draw(g, s, font, cap, x, y, align, color, K);
 	}
 
@@ -176,7 +183,7 @@ public final class Hud {
 		return f.width(Fonts.text(s, fd)) * sc;
 	}
 
-	private static void fill(GuiGraphicsExtractor g, float x0, float y0, float x1, float y1, int color) {
+	static void fill(GuiGraphicsExtractor g, float x0, float y0, float x1, float y1, int color) {
 		g.pose().pushMatrix();
 		g.pose().scale(0.25f, 0.25f);
 		g.fill(Math.round(x0 * 4), Math.round(y0 * 4), Math.round(x1 * 4), Math.round(y1 * 4), color);
@@ -257,27 +264,86 @@ public final class Hud {
 
 	// ------------------------------------------------------------------ entry
 
+	/** The world and track the HUD's textures were last baked for (see {@link #warm}). */
+	private static Object warmLevel, warmTrack;
+	/** A warm-up pass: the HUD drawn as if in a boat, squeezed into a point (its textures made, nothing seen). */
+	private static boolean WARM;
+
+	/**
+	 * Into a world (and on a new track): the boat HUD drawn once, invisibly, so its ~50 textures are made as the world
+	 * appears - not in the frame we get into the boat (a 0.14 s freeze there, in the middle of driving off).
+	 */
+	private static void warm(GuiGraphicsExtractor g, DeltaTracker delta) {
+		Minecraft mc = Minecraft.getInstance();
+		if (mc.player == null || mc.level == null || !cfg().showHud
+				|| warmLevel == mc.level && warmTrack == RaceSession.INSTANCE.track) {
+			return;
+		}
+		warmLevel = mc.level;
+		warmTrack = RaceSession.INSTANCE.track;
+		long t0 = System.nanoTime();
+		WARM = true;
+		try {
+			draw(g, delta);
+		} catch (RuntimeException e) {
+			LapRaceClient.LOG.warn("HUD warm-up: {}", e.toString());
+		} finally {
+			WARM = false;
+		}
+		LapRaceClient.LOG.info("HUD baked ahead in {} ms", Math.round((System.nanoTime() - t0) / 1e6));
+	}
+
 	public static void extract(GuiGraphicsExtractor g, DeltaTracker delta) {
+		warm(g, delta);
 		if (Perf.ON) {
+			Perf.frameStart();
 			long t0 = System.nanoTime();
 			draw(g, delta);
 			Perf.hud(System.nanoTime() - t0);
+			perfOverlay(g);
 		} else {
 			draw(g, delta);
+		}
+	}
+
+	/** Development: the last 10 s report in the upper left (the costliest 8, textures, engine sound). */
+	private static void perfOverlay(GuiGraphicsExtractor g) {
+		java.util.List<String> l = Perf.lines();
+		if (!Perf.overlay || l.isEmpty()) {
+			return;
+		}
+		net.minecraft.client.gui.Font f = Minecraft.getInstance().font;
+		int y = 2;
+		int top = Math.min(l.size() - 2, 9);
+		for (int i = 0; i < l.size(); i++) {
+			if (i < top || i >= l.size() - 2) {
+				g.text(f, l.get(i), 2, y, 0xFFFFFF80, true);
+				y += 9;
+			}
 		}
 	}
 
 	private static void draw(GuiGraphicsExtractor g, DeltaTracker delta) {
 		Minecraft mc = Minecraft.getInstance();
 		LapConfig c = cfg();
-		if (mc.player == null || !c.showHud) {
+		boolean invite = inviteShown();
+		if (mc.player == null || !c.showHud && !invite) {
 			return;
 		}
 		RaceSession s = RaceSession.INSTANCE;
 		Entity boat = RaceSession.boatOf(mc.player);
-		boolean hudOn = boat != null || s.racing() || TrackRecorder.recording;
+		boolean hudOn = c.showHud && (boat != null || s.racing() || TrackRecorder.recording || WARM);
 		java.util.List<dev.laprace.net.CrewOk.Signal> oks = dev.laprace.net.CrewOk.shown();
-		if (!hudOn && oks.isEmpty()) {
+		ServerRace crewRace = ServerRace.current();
+		ServerRace.Crew crew = crewRace == null || !crewRace.live() ? null : crewRace.myCrew();
+		boolean judge = c.showHud && dev.laprace.replay.JudgeFeed.race() != null && !(mc.gui.screen() instanceof dev.laprace.replay.ReplayScreen);
+		if (WARM) {
+			oks = java.util.List.of(); // (the warm-up: the boat HUD alone)
+			invite = false;
+			crew = null;
+			judge = false;
+		}
+		if (!hudOn && oks.isEmpty() && !invite && crew == null && !judge) {
 			return;
 		}
 		Font f = mc.font;
@@ -288,9 +354,25 @@ public final class Hud {
 		K = Math.round(k * mc.getWindow().getGuiScale() * 100) / 100.0;
 
 		g.pose().pushMatrix();
-		g.pose().scale(k, k);
+		g.pose().scale(WARM ? k * 1e-4f : k, WARM ? k * 1e-4f : k); // (the warm-up: into a point, unseen)
 		try {
+			if (WARM) {
+				warmParts(g, s, mc.player, W, H, part);
+				return;
+			}
 			crewOk(g, oks, H);
+			if (crew != null) {
+				crewPanel(g, crewRace, crew, W, mc);
+			}
+			if (invite) {
+				inviteBanner(g, W); // (whatever else is shown: the invitation is never missed)
+			}
+			redBanner(g, W, crewRace);
+			blackFull(g, W, H, crewRace);
+			dtPlate(g, W);
+			if (judge && crew == null) {
+				judgePanel(g, W, mc);
+			}
 			if (!hudOn) {
 				return;
 			}
@@ -328,9 +410,284 @@ public final class Hud {
 			if (boat != null && c.showSpeedo) {
 				cockpit(g, s, boat, W, H, part);
 			}
+			huntPanel(g, W, mc);
 			cards(g, s, W, H, part);
 		} finally {
 			g.pose().popMatrix();
+		}
+	}
+
+	/** The warm-up's parts: what has textures and no one-off effects (no messages, pop-ups, countdown, results). */
+	private static void warmParts(GuiGraphicsExtractor g, RaceSession s, Entity car, float W, float H, float part) {
+		LapConfig c = cfg();
+		if (s.track != null) {
+			positionAndLap(g, s);
+			if (c.showBoard) {
+				tower(g, s, H);
+			}
+			if (c.showTiming) {
+				lapTimer(g, s, W, part);
+			}
+			if (c.showMap) {
+				map(g, s, W, Minecraft.getInstance());
+			}
+			if (c.showLapList) {
+				lapList(g, s, W, H);
+			}
+			raceClock(g, s, H, part);
+		}
+		if (c.showSpeedo) {
+			cockpit(g, s, car, W, H, part);
+		}
+	}
+
+	/**
+	 * The red flag of the server's race we drive in (or crew for): a red plate at the top - the race stopped, slowly
+	 * to the pit lane - its flag waving, for as long as it is out.
+	 */
+	private static void redBanner(GuiGraphicsExtractor g, float W, ServerRace r) {
+		if (r == null || !r.red || !(r.mine() || r.myCrew() != null)) {
+			return;
+		}
+		if (r.blackUuid != null) {
+			blackBanner(g, W, r);
+			return;
+		}
+		long age = System.currentTimeMillis() - r.redSince;
+		float pulse = 0.5f + 0.5f * (float) Math.sin(age / 220.0);
+		String main = tr("laprace.red.banner");
+		String hint = tr(r.quali ? "laprace.red.hint_quali" : "laprace.red.hint", (int) dev.laprace.cruise.PitLimiter.RED_KMH);
+		float w = (float) Math.max(Labels.width(main, Labels.BOLD, 5.6, K), Labels.width(hint, Labels.UI, 3.8, K)) + 40;
+		float h = 26, x = W / 2 - w / 2, y = inviteShown() ? 44 : 6;
+		dev.laprace.ui.Ui.fill(g, x - 2, y - 2, w + 4, h + 4, 8, (Math.round(0x70 * pulse) << 24) | 0xFF2020, K);
+		dev.laprace.ui.Ui.fill(g, x, y, w, h, 6, 0xF2C81E1E, K);
+		dev.laprace.ui.Ui.ring(g, x, y, w, h, 6, 1.1f, dev.laprace.ui.Ui.mix(0xFFFF6A6A, 0xFFFFFFFF, pulse * 0.5f), K);
+		// the flag at the left, waving
+		float fx = x + 8, fy = y + 6;
+		dev.laprace.ui.Ui.fill(g, fx, fy, 1.2f, 15, 0, 0xFFE8E8E8, K);
+		for (int i = 0; i < 6; i++) {
+			float wave = (float) Math.sin(age / 140.0 + i * 0.9) * 1.2f;
+			dev.laprace.ui.Ui.fill(g, fx + 1.2f + i * 1.6f, fy + wave, 1.7f, 7, 0, 0xFFFF2A2A, K);
+		}
+		label(g, main, Labels.BOLD, 5.6, W / 2 + 6, y + 5, 0, WHITE);
+		label(g, hint, Labels.UI, 3.8, W / 2 + 6, y + 16, 0, 0xFFFFE0E0);
+	}
+
+	/** The black flag just out: the whole screen black, the flag waving big, whom - for a few seconds, then the plate. */
+	private static void blackFull(GuiGraphicsExtractor g, float W, float H, ServerRace r) {
+		long at = ServerRace.blackShownAt;
+		if (at <= 0 || r == null || r.blackName == null) {
+			return;
+		}
+		long age = System.currentTimeMillis() - at;
+		float a = Math.clamp(Math.min(age / 250f, (ServerRace.BLACK_FULL_MS - age) / 400f), 0, 1);
+		if (a <= 0) {
+			return;
+		}
+		int alpha = Math.round(0xEE * a);
+		fill(g, 0, 0, W, H, (alpha << 24) | 0x050506);
+		// the flag: pole and a black cloth with a white edge, waving in strips
+		float fw = Math.min(W * 0.32f, 170), fh = fw * 0.62f, fx = W / 2 - fw / 2 + 4, fy = H / 2 - fh / 2 - 26;
+		int white = (Math.round(0xFF * a) << 24) | 0xE8E8E8, black = (Math.round(0xFF * a) << 24) | 0x000000;
+		dev.laprace.ui.Ui.fill(g, fx - 5, fy - 4, 2.4f, fh + 12, 0, white, K);
+		int n = 24;
+		float sw = fw / n;
+		for (int i = 0; i < n; i++) {
+			float wave = (float) Math.sin(age / 160.0 + i * 0.45) * (2 + i * 0.25f);
+			dev.laprace.ui.Ui.fill(g, fx + i * sw, fy + wave - 1.5f, sw + 0.4f, fh + 3, 0, white, K);
+			dev.laprace.ui.Ui.fill(g, fx + i * sw, fy + wave, sw + 0.4f, fh, 0, black, K);
+		}
+		label(g, tr("laprace.black.banner"), Labels.BOLD, 16, W / 2, fy + fh + 18, 0, (Math.round(0xFF * a) << 24) | 0xFFFFFF);
+		label(g, tr("laprace.black.full", r.blackName), Labels.UI, 6, W / 2, fy + fh + 40, 0, (Math.round(0xFF * a) << 24) | 0xD0D0D0);
+	}
+
+	/** The black flag: a black plate - a public execution, whom - and, for those who vote, where to vote. */
+	private static void blackBanner(GuiGraphicsExtractor g, float W, ServerRace r) {
+		long age = System.currentTimeMillis() - r.blackSince;
+		float pulse = 0.5f + 0.5f * (float) Math.sin(age / 300.0);
+		String main = tr("laprace.black.banner");
+		String key = net.minecraft.network.chat.Component.keybind("key.laprace.race").getString();
+		String hint = r.votesMe() ? tr(r.votedMe() ? "laprace.black.hint_voted" : "laprace.black.hint_vote", r.blackName, key)
+				: tr("laprace.black.hint", r.blackName);
+		float w = (float) Math.max(Labels.width(main, Labels.BOLD, 5.6, K), Labels.width(hint, Labels.UI, 3.8, K)) + 40;
+		float h = 26, x = W / 2 - w / 2, y = inviteShown() ? 44 : 6;
+		dev.laprace.ui.Ui.fill(g, x - 2, y - 2, w + 4, h + 4, 8, (Math.round(0x60 * pulse) << 24) | 0xFFFFFF, K);
+		dev.laprace.ui.Ui.fill(g, x, y, w, h, 6, 0xF20C0C0E, K);
+		dev.laprace.ui.Ui.ring(g, x, y, w, h, 6, 1.1f, dev.laprace.ui.Ui.mix(0xFF505058, 0xFFFFFFFF, pulse * 0.6f), K);
+		// the flag at the left, waving: black with a white edge
+		float fx = x + 8, fy = y + 6;
+		dev.laprace.ui.Ui.fill(g, fx, fy, 1.2f, 15, 0, 0xFFE8E8E8, K);
+		for (int i = 0; i < 6; i++) {
+			float wave = (float) Math.sin(age / 140.0 + i * 0.9) * 1.2f;
+			dev.laprace.ui.Ui.fill(g, fx + 1.2f + i * 1.6f, fy + wave - 0.5f, 1.7f, 8, 0, 0xFFE8E8E8, K);
+			dev.laprace.ui.Ui.fill(g, fx + 1.2f + i * 1.6f, fy + wave, 1.7f, 7, 0, 0xFF000000, K);
+		}
+		label(g, main, Labels.BOLD, 5.6, W / 2 + 6, y + 5, 0, WHITE);
+		label(g, hint, Labels.UI, 3.8, W / 2 + 6, y + 16, 0, r.votesMe() && !r.votedMe() ? 0xFFFFD060 : 0xFFD8D8D8);
+	}
+
+	/**
+	 * The judges' side panel (race under way, we a judge): the red flag if out, the appeals waiting (gold, first), the
+	 * newest cards of the last 3 minutes and incidents to look at; "U" opens the window to decide. A new card rings
+	 * (JudgeFeed).
+	 */
+	private static void judgePanel(GuiGraphicsExtractor g, float W, Minecraft mc) {
+		com.google.gson.JsonObject race = dev.laprace.replay.JudgeFeed.race();
+		com.google.gson.JsonArray cs = dev.laprace.replay.JudgeFeed.cards();
+		long now = System.currentTimeMillis();
+		java.util.List<com.google.gson.JsonObject> shown = new java.util.ArrayList<>();
+		int appeals = 0;
+		for (var e : cs) {
+			com.google.gson.JsonObject k = e.getAsJsonObject();
+			if ("appealed".equals(k.get("status").getAsString())) {
+				appeals++;
+				if (shown.size() < 5) {
+					shown.add(k);
+				}
+			}
+		}
+		for (var e : cs) {
+			com.google.gson.JsonObject k = e.getAsJsonObject();
+			String st = k.get("status").getAsString();
+			if (shown.size() < 5 && !"appealed".equals(st) && !"info".equals(st) && now - k.get("at").getAsLong() < 180_000) {
+				shown.add(k);
+			}
+		}
+		boolean red = race.has("red") && race.get("red").getAsBoolean();
+		float w = 124, x = W - 14 - w, y = 112; // (under the map and the lap times)
+		float h = 24 + Math.max(1, shown.size()) * 11 + 10;
+		dev.laprace.ui.Ui.fill(g, x, y, w, h, 5, 0xE6121418, K);
+		fill(g, x, y + 2, x + 1.3f, y + h - 2, red ? 0xFFFF2A2A : dev.laprace.ui.Ui.GOLD);
+		label(g, tr("laprace.judge.kicker").toUpperCase(java.util.Locale.ROOT), Labels.BOLD, 3.2, x + 6, y + 5, -1, dev.laprace.ui.Ui.GOLD);
+		boolean black = race.has("black") && race.get("black").isJsonObject();
+		String head = black ? tr("laprace.black.banner") : red ? tr("laprace.red.banner") : appeals > 0 ? tr("laprace.judge.appeals", appeals) : tr("laprace.judge.quiet");
+		label(g, head, Labels.BOLD, 4.6, x + 6, y + 11, -1, black ? WHITE : red ? 0xFFFF5A50 : appeals > 0 ? dev.laprace.ui.Ui.GOLD : WHITE);
+		float ly = y + 24;
+		if (shown.isEmpty()) {
+			label(g, tr("laprace.judge.none"), Labels.UI, 3.6, x + 6, ly, -1, GREY);
+			ly += 11;
+		}
+		for (com.google.gson.JsonObject k : shown) {
+			String st = k.get("status").getAsString();
+			String kind = k.get("kind").getAsString();
+			String kindKey = "laprace.pen." + kind;
+			String kn = net.minecraft.locale.Language.getInstance().has(kindKey) ? tr(kindKey) : kind;
+			int pts = k.get("points").getAsInt();
+			boolean ap = "appealed".equals(st);
+			int col = ap ? dev.laprace.ui.Ui.GOLD : "cancelled".equals(st) ? 0xFF7A808A : pts == 0 ? 0xFF9FC3FF : WHITE;
+			String name = k.get("name").getAsString();
+			label(g, trim(name, Labels.BOLD, 3.8, 50), Labels.BOLD, 3.8, x + 6, ly, -1, col);
+			label(g, trim(kn, Labels.UI, 3.6, 46), Labels.UI, 3.6, x + 58, ly + 0.2f, -1, GREY);
+			String right = ap ? tr("laprace.judge.ap_short") : "cancelled".equals(st) ? tr("laprace.pen.status.cancelled") : pts > 0 ? "+" + pts : "?";
+			label(g, right, Labels.BOLD, 3.6, x + w - 6, ly + 0.2f, 1, col);
+			ly += 11;
+		}
+		String key = net.minecraft.network.chat.Component.keybind("key.laprace.replay").getString();
+		label(g, tr("laprace.judge.open", key), Labels.UI, 3.2, x + 6, ly + 1, -1, 0xFF8A919B);
+	}
+
+	/** A drive-through we owe: an orange plate at the top until it is served (or its laps are up). */
+	private static void dtPlate(GuiGraphicsExtractor g, float W) {
+		int left = ServerRace.dtForMe();
+		if (left < 0 || ServerRace.redForMe()) {
+			return;
+		}
+		String main = tr("laprace.dt.plate"), hint = tr("laprace.dt.plate_hint", left);
+		float w = (float) Math.max(Labels.width(main, Labels.BOLD, 5, K), Labels.width(hint, Labels.UI, 3.6, K)) + 24;
+		float h = 22, x = W / 2 - w / 2, y = inviteShown() ? 44 : 6;
+		dev.laprace.ui.Ui.fill(g, x, y, w, h, 5, 0xF2B8461E, K);
+		dev.laprace.ui.Ui.ring(g, x, y, w, h, 5, 1f, 0xFFFFB08A, K);
+		label(g, main, Labels.BOLD, 5, W / 2, y + 4.5f, 0, WHITE);
+		label(g, hint, Labels.UI, 3.6, W / 2, y + 14, 0, 0xFFFFE6D8);
+	}
+
+	/** We are asked into the server's race and have not answered yet. */
+	private static boolean inviteShown() {
+		ServerRace r = ServerRace.current();
+		return r != null && r.invitedMe() && ("open".equals(r.status) || "break".equals(r.status));
+	}
+
+	/**
+	 * An invitation to the server's race: unlike every other message, a plate at the top in the middle with a pulsing
+	 * gold rim (who asks, the track, how long; the key that answers), there until answered. After 20 s it shrinks to
+	 * a small gold tab so it does not get in the way of driving. A tournament's is grander: a chequered band along the
+	 * top, a rim running between red and gold, 40 s at full size, then a red tab.
+	 */
+	private static void inviteBanner(GuiGraphicsExtractor g, float W) {
+		ServerRace r = ServerRace.current();
+		if (r.tour()) {
+			tourBanner(g, W, r);
+			return;
+		}
+		long age = System.currentTimeMillis() - ServerRace.inviteAt();
+		String key = net.minecraft.network.chat.Component.keybind("key.laprace.race").getString();
+		float in = Math.min(1, age / 250f); // (slides down)
+		float pulse = 0.5f + 0.5f * (float) Math.sin(age / 160.0);
+		if (age < 20_000) {
+			String kicker = tr("laprace.invite.banner.kicker").toUpperCase(java.util.Locale.ROOT);
+			String main = tr(r.quali ? "laprace.invite.banner.quali" : "laprace.invite.banner", r.hostName, Track.displayName(r.track),
+					r.quali ? tr("laprace.quali.minutes", r.laps) : tr("laprace.race.laps", r.laps));
+			String hint = tr("laprace.invite.banner.hint", key);
+			float w = (float) Math.max(Labels.width(main, Labels.BOLD, 5.2, K), Math.max(Labels.width(hint, Labels.UI, 3.8, K),
+					Labels.width(kicker, Labels.BOLD, 3.4, K))) + 28;
+			float h = 31, x = W / 2 - w / 2, y = 6 - (1 - in) * 30;
+			dev.laprace.ui.Ui.fill(g, x - 2, y - 2, w + 4, h + 4, 8, (Math.round(0x60 * pulse) << 24) | 0xFFC21A, K); // (the glow)
+			dev.laprace.ui.Ui.fill(g, x, y, w, h, 6, 0xF2141619, K);
+			dev.laprace.ui.Ui.ring(g, x, y, w, h, 6, 1.1f, dev.laprace.ui.Ui.mix(dev.laprace.ui.Ui.GOLD, 0xFFFFFFFF, pulse * 0.45f), K);
+			label(g, kicker, Labels.BOLD, 3.4, W / 2, y + 4.5f, 0, dev.laprace.ui.Ui.GOLD);
+			label(g, main, Labels.BOLD, 5.2, W / 2, y + 11.5f, 0, WHITE);
+			label(g, hint, Labels.UI, 3.8, W / 2, y + 22.5f, 0, 0xFFD8DCE2);
+		} else {
+			String t = tr("laprace.invite.banner.short", key);
+			float w = (float) Labels.width(t, Labels.BOLD, 3.8, K) + 16, x = W / 2 - w / 2, y = 6;
+			dev.laprace.ui.Ui.fill(g, x, y, w, 12, 6, dev.laprace.ui.Ui.mix(0xE8B8860B, 0xF0FFC21A, pulse), K);
+			label(g, t, Labels.BOLD, 3.8, W / 2, y + 4.1f, 0, 0xFF1A1A1A);
+		}
+	}
+
+	private static final int TOUR_RED = 0xFFE10600;
+
+	/** A tournament's invitation (see {@link #inviteBanner}). */
+	private static void tourBanner(GuiGraphicsExtractor g, float W, ServerRace r) {
+		long age = System.currentTimeMillis() - ServerRace.inviteAt();
+		String key = net.minecraft.network.chat.Component.keybind("key.laprace.race").getString();
+		float in = Math.min(1, age / 300f);
+		float pulse = 0.5f + 0.5f * (float) Math.sin(age / 220.0);
+		int rim = dev.laprace.ui.Ui.mix(TOUR_RED, dev.laprace.ui.Ui.GOLD, pulse);
+		if (age < 40_000) {
+			String kicker = tr("laprace.invite.tour.kicker").toUpperCase(java.util.Locale.ROOT);
+			String main = tr(r.quali ? "laprace.invite.banner.quali" : "laprace.invite.banner", r.hostName, Track.displayName(r.track),
+					r.quali ? tr("laprace.quali.minutes", r.laps) : tr("laprace.race.laps", r.laps));
+			String hint = tr("laprace.invite.banner.hint", key);
+			float w = (float) Math.max(Labels.width(main, Labels.BOLD, 5.6, K), Math.max(Labels.width(hint, Labels.UI, 3.8, K),
+					Labels.width(kicker, Labels.BOLD, 3.6, K))) + 36;
+			float h = 38, x = W / 2 - w / 2, y = 6 - (1 - in) * 40;
+			dev.laprace.ui.Ui.fill(g, x - 3, y - 3, w + 6, h + 6, 9, (Math.round(0x70 * pulse) << 24) | (rim & 0xFFFFFF), K); // (the glow)
+			dev.laprace.ui.Ui.fill(g, x, y, w, h, 6, 0xF40E0F12, K);
+			// the chequered flag along the top, its squares running slowly sideways
+			float sq = 2.5f, bx0 = x + 6, bx1 = x + w - 6, by = y + 3;
+			float shift = (age / 120 % 2) * sq;
+			for (float bx = bx0 - shift; bx < bx1; bx += sq) {
+				for (int row = 0; row < 2; row++) {
+					boolean white = (Math.round((bx - bx0 + shift) / sq) + row) % 2 == 0;
+					float a0 = Math.max(bx, bx0), a1 = Math.min(bx + sq, bx1);
+					if (a1 > a0) {
+						fill(g, a0, by + row * sq, a1, by + (row + 1) * sq, white ? 0xFFF2F2F2 : 0xFF111111);
+					}
+				}
+			}
+			dev.laprace.ui.Ui.ring(g, x, y, w, h, 6, 1.4f, rim, K);
+			label(g, kicker, Labels.BOLD, 3.6, W / 2, y + 10.5f, 0, dev.laprace.ui.Ui.GOLD);
+			label(g, main, Labels.BOLD, 5.6, W / 2, y + 17.5f, 0, WHITE);
+			label(g, hint, Labels.UI, 3.8, W / 2, y + 29f, 0, 0xFFD8DCE2);
+		} else {
+			String t = tr("laprace.invite.tour.short", key);
+			float w = (float) Labels.width(t, Labels.BOLD, 3.8, K) + 22, x = W / 2 - w / 2, y = 6;
+			dev.laprace.ui.Ui.fill(g, x, y, w, 12, 6, dev.laprace.ui.Ui.mix(0xF0A00400, 0xF0E10600, pulse), K);
+			for (int i = 0; i < 4; i++) { // (a chequered edge on the left)
+				fill(g, x + 4 + (i % 2) * 2, y + 2 + i * 2, x + 6 + (i % 2) * 2, y + 4 + i * 2, 0xFFF2F2F2);
+			}
+			label(g, t, Labels.BOLD, 3.8, W / 2 + 3, y + 4.1f, 0, dev.laprace.ui.Ui.GOLD);
 		}
 	}
 
@@ -348,6 +705,166 @@ public final class Hud {
 			label(g, "OK", Labels.BOLD, 8, x + 6, y + 6.5f, -1, (al << 24) | 0x111111);
 			label(g, trim(o.from(), Labels.UI, 3.6, w - 30), Labels.UI, 3.6, x + 27, y + 8.7f, -1, (al << 24) | 0x333333);
 			y += h + 3;
+		}
+	}
+
+	// ------------------------------------------------------------------ the pit crew's panel
+
+
+	/**
+	 * The pit crew's panel on the right during their team's race: the team and its box (whether we stand in it), then a
+	 * card per car - the driver's face and name, place, lap, gap to the leader, the tank, and a tag when the car is in the
+	 * pits, out of its boat or not connected.
+	 */
+	private static void crewPanel(GuiGraphicsExtractor g, ServerRace r, ServerRace.Crew crew, float W, Minecraft mc) {
+		float w = 112, x = W - 14 - w, y = 58; // (below the notices that slide in at the top right)
+		boolean inBox = crew.inBox(mc.player.getGameProfile().name());
+		int cards = crew.drivers().size();
+		java.util.List<dev.laprace.net.CrewData.Card> pens = dev.laprace.net.CrewData.cards();
+		int penN = Math.min(3, pens.size());
+		float h = 23 + cards * 40 + 5 + (penN > 0 ? 12 + penN * 9 : 0); // (room under the last card's tag; the penalty cards)
+		dev.laprace.ui.Ui.fill(g, x, y, w, h, 5, 0xE6121418, K);
+		fill(g, x, y + 2, x + 1.3f, y + h - 2, RED);
+		label(g, tr("laprace.crew.panel.kicker").toUpperCase(java.util.Locale.ROOT), Labels.BOLD, 3.2, x + 6, y + 5, -1, RED);
+		String team = r.teamTitle(crew);
+		label(g, trim(team, Labels.BOLD, 4.8, w - 44), Labels.BOLD, 4.8, x + 6, y + 11, -1, WHITE);
+		if (crew.box() > 0) {
+			String b = tr("laprace.crew.panel.box", crew.box());
+			float bw = (float) Labels.width(b, Labels.BOLD, 3.4, K) + 8;
+			dev.laprace.ui.Ui.fill(g, x + w - 6 - bw, y + 5, bw, 8, 4, inBox ? 0xFF2FA866 : 0xFF5A5F68, K);
+			label(g, b, Labels.BOLD, 3.4, x + w - 6 - bw / 2, y + 7.3f, 0, WHITE);
+			label(g, tr(inBox ? "laprace.crew.panel.in_box" : "laprace.crew.panel.out_box"), Labels.UI, 2.9, x + w - 6, y + 15.5f, 1,
+					inBox ? 0xFF7FE0A8 : 0xFFFF8A80);
+		}
+		ServerRace.Driver leader = r.drivers.stream().filter(d -> d.pos() == 1).findFirst().orElse(null);
+		float cy = y + 23;
+		for (String n : crew.drivers()) {
+			ServerRace.Driver d = r.drivers.stream().filter(x2 -> x2.name().equalsIgnoreCase(n)).findFirst().orElse(null);
+			dev.laprace.net.CrewData.Car car = dev.laprace.net.CrewData.of(n);
+			fill(g, x + 5, cy, x + w - 5, cy + 0.3f, 0x30FFFFFF);
+			// face and name, the place on the right
+			var info = mc.getConnection() == null ? null : mc.getConnection().getPlayerInfoIgnoreCase(n);
+			float fx = x + 6, fy = cy + 4;
+			if (info != null) {
+				g.pose().pushMatrix();
+				g.pose().translate(fx, fy);
+				g.pose().scale(11 / 16f, 11 / 16f);
+				net.minecraft.client.gui.components.PlayerFaceExtractor.extractRenderState(g, info.getSkin(), 0, 0, 16);
+				g.pose().popMatrix();
+			} else {
+				fill(g, fx, fy, fx + 11, fy + 11, 0xFF3A3F47);
+				label(g, n.substring(0, 1).toUpperCase(java.util.Locale.ROOT), Labels.BOLD, 4.4, fx + 5.5f, fy + 3.3f, 0, GREY);
+			}
+			String shown = d != null ? d.name() : car != null ? car.name() : n;
+			label(g, trim(shown, Labels.BOLD, 4.4, w - 46), Labels.BOLD, 4.4, x + 20, cy + 4.5f, -1, WHITE);
+			if (d != null) {
+				label(g, d.finished() ? tr("laprace.crew.panel.finished") : "P" + d.pos(), Labels.BOLD, 6, x + w - 6, cy + 4, 1,
+						d.pos() == 1 ? dev.laprace.ui.Ui.GOLD : WHITE);
+				String lap = r.byTime() ? tr("laprace.crew.panel.lap_n", d.laps() + 1) : tr("laprace.crew.panel.lap", Math.min(d.laps() + 1, r.laps), r.laps);
+				String gap = leader == null || leader == d ? tr("laprace.crew.panel.leader")
+						: leader.laps() == 0 ? "—" // (no lap done yet: no gap to tell)
+						: leader.laps() > d.laps() ? "+" + Fmt.laps(leader.laps() - d.laps())
+						: "+" + Fmt.time(Math.max(0, d.time() - leader.time()) / 1000.0);
+				label(g, lap + "  ·  " + gap, Labels.UI, 3.1, x + 20, cy + 11, -1, GREY);
+			}
+			// the tank, or why there is nothing to show
+			float by = cy + 20;
+			String tag = car == null || !car.on() ? "laprace.crew.panel.off" : !car.boat() ? "laprace.crew.panel.no_boat"
+					: car.pit() ? "laprace.crew.panel.pit" : null;
+			if (car != null && car.on() && car.fuel() >= 0) {
+				double f = car.fuel() / 100.0;
+				label(g, tr("laprace.crew.panel.fuel"), Labels.UI, 2.9, x + 6, by + 0.6f, -1, GREY);
+				// about how many laps the tank lasts (what a lap burns, measured once laps are driven)
+				double left = d == null ? -1 : dev.laprace.net.CrewData.lapsLeft(r.id, n, d.laps(), car.fuel(), r.track, r.opt("fuelRate10", 10) / 10.0);
+				String laps = left < 0 ? "" : "≈" + Fmt.laps(Math.round(Math.min(99.9, left) * 10) / 10.0);
+				float lw = laps.isEmpty() ? 0 : (float) Labels.width(laps, Labels.BOLD, 3.0, K) + 3;
+				float bx = x + 27, bw = w - 27 - 20 - lw;
+				fill(g, bx, by, bx + bw, by + 4, 0xFF2A2E35);
+				fill(g, bx, by, bx + bw * (float) Math.clamp(f, 0, 1), by + 4, f < 0.2 ? RED : 0xFF35D07F);
+				label(g, Math.round(car.fuel()) + "%", Labels.BOLD, 3.2, x + w - 6 - lw, by + 0.4f, 1, f < 0.2 ? RED : WHITE);
+				if (!laps.isEmpty()) {
+					label(g, laps, Labels.BOLD, 3.0, x + w - 6, by + 0.5f, 1, left < 2 ? RED : left < 4 ? dev.laprace.ui.Ui.GOLD : GREY);
+				}
+				by += 6;
+			}
+			// the engine: whole, or how much power the hits took (the pit stop repairs it)
+			if (car != null && car.on()) {
+				label(g, tr("laprace.crew.panel.engine"), Labels.UI, 2.9, x + 6, by + 0.6f, -1, GREY);
+				boolean hurt = car.dmg() > 0;
+				String e = hurt ? "−" + String.format(java.util.Locale.ROOT, "%.1f", car.dmg()).replace('.', ',') + "%" : tr("laprace.crew.panel.engine_ok");
+				float bx = x + 27, bw = w - 27 - 20;
+				fill(g, bx, by, bx + bw, by + 4, 0xFF2A2E35);
+				fill(g, bx, by, bx + bw * (float) (1 - Math.clamp(car.dmg() / 10, 0, 1)), by + 4, car.dmg() >= 6 ? RED : hurt ? dev.laprace.ui.Ui.GOLD : 0xFF35D07F);
+				label(g, e, Labels.BOLD, 3.2, x + w - 6, by + 0.4f, 1, car.dmg() >= 6 ? RED : hurt ? dev.laprace.ui.Ui.GOLD : WHITE);
+				by += 7;
+			}
+			float tx = x + 6;
+			if (tag != null) {
+				String t = tr(tag);
+				float tw = (float) Labels.width(t, Labels.BOLD, 2.9, K) + 6;
+				int col = car != null && car.on() && car.boat() ? 0xFFE0A21A : 0xFF5A5F68;
+				dev.laprace.ui.Ui.fill(g, tx, by, tw, 6, 3, col, K);
+				label(g, t, Labels.BOLD, 2.9, tx + tw / 2, by + 1.6f, 0, WHITE);
+				tx += tw + 3;
+			}
+			// a kill-a-car closing in on our driver (the server tells only when it is near): warn them
+			if (car != null && car.hunter() >= 0) {
+				String t = tr("laprace.crew.panel.hunter", Math.round(car.hunter()));
+				float tw = (float) Labels.width(t, Labels.BOLD, 2.9, K) + 6;
+				boolean blink = (System.currentTimeMillis() / 250) % 2 == 0;
+				dev.laprace.ui.Ui.fill(g, tx, by, tw, 6, 3, blink ? 0xFFE8302A : 0xFF5A0A0E, K);
+				label(g, t, Labels.BOLD, 2.9, tx + tw / 2, by + 1.6f, 0, WHITE);
+				tx += tw + 3;
+			}
+			// the electronics failing: a blinking red tag (B reboots them), or the reboot going on
+			if (car != null && car.elec() != null) {
+				boolean rb = "reboot".equals(car.elec());
+				String t = rb ? tr("laprace.crew.panel.rebooting", (int) Math.ceil(car.elecMs() / 1000.0)) : tr("laprace.crew.panel.elec_fail");
+				float tw = (float) Labels.width(t, Labels.BOLD, 2.9, K) + 6;
+				boolean blink = !rb && (System.currentTimeMillis() / 400) % 2 == 0;
+				dev.laprace.ui.Ui.fill(g, tx, by, tw, 6, 3, rb ? 0xFFE0A21A : blink ? 0xFFE8302A : 0xFF9E1A1E, K);
+				label(g, t, Labels.BOLD, 2.9, tx + tw / 2, by + 1.6f, 0, WHITE);
+			}
+			cy += 40;
+		}
+		// the penalty cards (newest first): driver, offence, lap, points; the judges' word on it; J appeals the newest
+		if (penN > 0) {
+			fill(g, x + 5, cy, x + w - 5, cy + 0.3f, 0x30FFFFFF);
+			label(g, tr("laprace.crew.panel.penalties").toUpperCase(java.util.Locale.ROOT), Labels.BOLD, 3.0, x + 6, cy + 3, -1, RED);
+			if (pens.stream().anyMatch(p -> "auto".equals(p.status()))) {
+				label(g, tr("laprace.crew.panel.appeal_key"), Labels.UI, 2.8, x + w - 6, cy + 3.2f, 1, GREY);
+			}
+			float py = cy + 10;
+			long now = System.currentTimeMillis();
+			for (int i = 0; i < penN; i++) {
+				dev.laprace.net.CrewData.Card p = pens.get(i);
+				boolean fresh = now - p.seen() < 4000 && (now / 300) % 2 == 0;
+				dev.laprace.ui.Ui.fill(g, x + 5, py - 1, w - 10, 8, 2, fresh ? 0x60E8302A : 0x30FFFFFF, K);
+				String what = p.driver() + " · " + tr("laprace.pen." + p.kind()) + " · " + tr("laprace.crew.panel.lap_short", p.lap());
+				boolean off = "cancelled".equals(p.status());
+				label(g, trim(what, Labels.UI, 3.0, w - 40), Labels.UI, 3.0, x + 8, py + 1, -1, off ? GREY : WHITE);
+				String right = "auto".equals(p.status()) ? "+" + p.points() : tr("laprace.pen.status." + p.status());
+				int rc = off ? 0xFF7FE0A8 : "appealed".equals(p.status()) ? dev.laprace.ui.Ui.GOLD : RED;
+				label(g, right, Labels.BOLD, 3.0, x + w - 8, py + 1, 1, rc);
+				py += 9;
+			}
+		}
+	}
+
+	/** A kill-a-car's hunt: whom, how far and which way, how many laps are left (the target glows in the world too). */
+	private static void huntPanel(GuiGraphicsExtractor g, float W, Minecraft mc) {
+		java.util.List<dev.laprace.net.Hunt.Target> ts = dev.laprace.net.Hunt.targets();
+		float y = 40;
+		for (dev.laprace.net.Hunt.Target t : ts) {
+			double[] w = dev.laprace.net.Hunt.where(mc, t);
+			String arrow = w == null ? "" : Math.abs(w[1]) < 22.5 ? "↑ " : Math.abs(w[1]) > 157.5 ? "↓ " : w[1] > 0 ? (w[1] < 67.5 ? "↗ " : w[1] < 112.5 ? "→ " : "↘ ")
+					: (w[1] > -67.5 ? "↖ " : w[1] > -112.5 ? "← " : "↙ ");
+			String line = tr("laprace.hunt.target", t.name()) + "   " + arrow + (w == null ? "?" : Math.round(w[0]) + " м") + "   " + tr("laprace.hunt.left", t.left());
+			float tw = (float) Labels.width(line, Labels.BOLD, 4.4, K) + 16;
+			dev.laprace.ui.Ui.fill(g, W / 2 - tw / 2, y, tw, 12, 4, 0xE6121418, K);
+			fill(g, W / 2 - tw / 2, y + 2, W / 2 - tw / 2 + 1.3f, y + 10, RED);
+			label(g, line, Labels.BOLD, 4.4, W / 2, y + 3.4f, 0, (System.currentTimeMillis() / 500) % 2 == 0 ? RED : WHITE);
+			y += 15;
 		}
 	}
 
@@ -434,8 +951,9 @@ public final class Hud {
 				break;
 			}
 			if (i < 0) {
-				fill(g, x, y + 0.6f, right, y + 1.0f, 0x80FFFFFF);
-				y += 2;
+				// the break between the top three and the rows round us (places skipped): a clear white bar
+				fill(g, x, y + 1.0f, right, y + 2.6f, 0xC0FFFFFF);
+				y += 3.6f;
 				continue;
 			}
 			Racer r = order.get(i);
@@ -451,9 +969,14 @@ public final class Hud {
 			if (me && i > 0) {
 				String gap = racing ? s.leaderText(r) : s.gapText(r, i);
 				if (!gap.isEmpty() && (gap.startsWith("+") || gap.startsWith("-"))) {
-					double gw = NUM.width(gap, K) + 5;
+					boolean words = gap.chars().anyMatch(Character::isLetter);
+					double gw = (words ? Labels.width(gap, Labels.BOLD, cap * 0.9, K) : NUM.width(gap, K)) + 5;
 					fill(g, right + 0.8f, y, right + 0.8f + (float) gw, y + rowH - 1, alpha(0xE6C8202A));
-					NUM.draw(g, gap, right + 0.8f + (float) gw / 2, ty, 0, WHITE, K);
+					if (words) {
+						label(g, gap, Labels.BOLD, cap * 0.9, right + 0.8f + (float) gw / 2, ty + 0.2f, 0, WHITE);
+					} else {
+						NUM.draw(g, gap, right + 0.8f + (float) gw / 2, ty, 0, WHITE, K);
+					}
 				}
 			}
 			y += rowH;
@@ -463,7 +986,11 @@ public final class Hud {
 				if (!gap.isEmpty() && Character.isDigit(gap.charAt(0))) {
 					String shown = (i == selfIdx ? "- " : "+ ") + gap;
 					fill(g, x + 30, y, right, y + 8.3f, alpha(0x5A000000));
-					NUM_S.draw(g, shown, right - 2, y + 2.5f, 1, WHITE, K);
+					if (shown.chars().anyMatch(Character::isLetter)) {
+						label(g, shown, Labels.UI, 3.0, right - 2, y + 2.6f, 1, WHITE);
+					} else {
+						NUM_S.draw(g, shown, right - 2, y + 2.5f, 1, WHITE, K);
+					}
 					y += 8.3f;
 				}
 			}
@@ -536,6 +1063,7 @@ public final class Hud {
 		if (!practiceFlash) {
 			ghostGap(g, cx - w / 2 - 1, y, h);
 		}
+		Extra.get().hudTag(g, cx + w / 2 + 1, y, h);
 		if (practiceFlash) {
 			String b = tr(s.lapFlashPb ? "laprace.hud.best" : "laprace.hud.last");
 			double bw = Labels.width(b, Labels.BOLD, 3.4, K) + 8;
@@ -585,6 +1113,14 @@ public final class Hud {
 			float x = (float) (mx + ox + (r.px - t.minX) * sc), y = (float) (my + oy + (r.pz - t.minZ) * sc);
 			double dir = Math.toDegrees(Math.atan2(r.pz - r.prevZ, r.px - r.prevX));
 			ARROW_OTHER.drawRotated(g, x, y, (float) dir, (float) (4 * px), (float) (3 * px), (float) (px * 1.25));
+		}
+		// the ghost: a see-through white arrow, under ours
+		Entity ghost = Ghost.shownBoat();
+		if (ghost != null) {
+			float x = (float) (mx + ox + (ghost.getX() - t.minX) * sc), y = (float) (my + oy + (ghost.getZ() - t.minZ) * sc);
+			double dir = Math.toDegrees(Math.atan2(Math.cos(Math.toRadians(ghost.getYRot())), -Math.sin(Math.toRadians(ghost.getYRot()))));
+			ARROW_GHOST.ensure(px, () -> Gauges.arrow(px, 0x99FFFFFF))
+					.drawRotated(g, x, y, (float) dir, (float) (4 * px), (float) (3 * px), (float) (px * 1.25));
 		}
 		Entity boat = mc.player == null ? null : RaceSession.boatOf(mc.player);
 		if (boat != null) {
@@ -652,18 +1188,21 @@ public final class Hud {
 		float base = H - 360 - LIFT;
 		double rate = BoatData.unitRate();
 		String unit = unitLabel();
-		double speed = BoatData.speed() * rate;
+		// the electronics failing: every number lies; rebooting: the dash dark
+		boolean dark = dev.laprace.net.Breakdown.rebooting();
+		double speed = dark ? 0 : dev.laprace.net.Breakdown.lie(BoatData.speed() * rate, 40 * rate, 0);
 		int maxShown = niceMax(c.speedoMaxKmh / 3.6 * rate);
 		int step = maxShown > 200 ? 40 : maxShown > 100 ? 20 : 10;
-		double rpm = Engine.rpm(part);
+		double rpm = dark ? 0 : dev.laprace.net.Breakdown.lie(Engine.rpm(part), 7000, 1);
+		int gearShown = dark ? 0 : (int) Math.clamp(Math.round(dev.laprace.net.Breakdown.lie(Engine.gear, 6, 2)), 1, 8);
 
 		// ---- the panel (measured: bar top at 264.6 u in GT, panel 136 u wide)
 		float pw = Gauges.PANEL_W, ph = Gauges.PANEL_H;
 		float barTop = base + 264.6f;
 		float px0 = cx - pw / 2, py = barTop - Gauges.PANEL_TOP_PAD;
 		PANEL.ensure(px, () -> Gauges.panel(px, 0)).draw(g, px0, py, pw, ph);
-		boolean limiter = rpm >= Engine.MAX_RPM - 150 && Engine.gear == 8;
-		boolean shift = rpm >= Engine.SHIFT_UP_RPM - 900 && Engine.gear < 8;
+		boolean limiter = rpm >= Engine.MAX_RPM - 150 && gearShown == 8;
+		boolean shift = rpm >= Engine.SHIFT_UP_RPM - 900 && gearShown < 8 && gearShown > 0;
 		if (limiter) {
 			PANEL_CYAN.ensure(px, () -> Gauges.panel(px, 0xFF6EE6F0)).draw(g, px0, py, pw, ph);
 		} else if (shift) {
@@ -685,7 +1224,10 @@ public final class Hud {
 		SPEED.draw(g, String.valueOf((int) Math.round(speed)), div - 6.4f, barTop + 11.6f, 1, WHITE, K);
 		labelO(g, unit, Labels.UI, 3.0, div - 6.4f, barTop + 24.4f, 1, 0xFFDADADA);
 		// gear: centre 15.2 u right of the divider, caps 9.9 u under the bar top
-		GEAR.draw(g, String.valueOf(Engine.gear), div + 15.2f, barTop + 9.9f, 0, WHITE, K);
+		GEAR.draw(g, gearShown == 0 ? "-" : String.valueOf(gearShown), div + 15.2f, barTop + 9.9f, 0, WHITE, K);
+		if (dark) {
+			labelO(g, tr("laprace.hud.reboot", (int) Math.ceil(dev.laprace.net.Breakdown.rebootLeft())), Labels.BOLD, 4.2, cx, barTop - 16, 0, 0xFFFFC21A);
+		}
 		// suggested gear: red box 14.6 x 11.1 u, its digit dark; AT / AP centred under it
 		float bx = div + 29.6f;
 		if (Engine.suggestGear > 0) {
@@ -756,11 +1298,11 @@ public final class Hud {
 		ARC_WHITE.draw(g, dl, dy, Gauges.angle(0), Gauges.angle(speed / maxShown), px);
 		(rpm >= Engine.SHIFT_UP_RPM - 900 ? ARC_RED : ARC_WHITE).draw(g, dr, dy, Gauges.angle(0),
 				Gauges.angle(rpm / Engine.MAX_RPM), px);
-		double fuelFrac = Engine.fuelOn() ? Engine.fuel / Engine.MAX_FUEL : 1;
+		double fuelFrac = dark ? 0 : Math.clamp(dev.laprace.net.Breakdown.lie(Engine.fuelOn() ? Engine.fuel / Engine.MAX_FUEL : 1, 0.7, 3), 0, 1);
 		(fuelFrac < 0.2 ? SUB_ARC_RED : SUB_ARC).draw(g, dl, dy + Gauges.SUB_DY, 180, 180 + 180 * fuelFrac, px);
 		// G-meter: the dot where the force is felt - braking pushes it up, speeding up down, a right turn left;
 		// the outer ring is 2 g
-		double gx = -BoatData.gLat, gy = -BoatData.gLong;
+		double gx = dark ? 0 : dev.laprace.net.Breakdown.lie(-BoatData.gLat + 3, 3, 4) - 3, gy = dark ? 0 : dev.laprace.net.Breakdown.lie(-BoatData.gLong + 3, 3, 5) - 3;
 		double gm = Math.hypot(gx, gy);
 		if (gm > 2) {
 			gx *= 2 / gm;
@@ -768,7 +1310,7 @@ public final class Hud {
 		}
 		float gdx = (float) (dr + gx / 2 * Gauges.GM_R), gdy = (float) (dy + Gauges.GM_DY + gy / 2 * Gauges.GM_R);
 		G_DOT.ensure(px, () -> Gauges.dot(px, 0xFFF6F6F6)).draw(g, gdx - 1.5f, gdy - 1.5f, 3, 3);
-		String odo = String.format(Locale.ROOT, "%08.1f", Engine.odometerKm);
+		String odo = String.format(Locale.ROOT, "%08.1f", Math.min(999999.9, Odometer.km()));
 		odo = odo.substring(0, 3) + "," + odo.substring(3);
 		ODO.draw(g, odo, dl, dy + Gauges.ODO_DY + (Gauges.ODO_H - 3.4f) / 2, 0, WHITE, K);
 
@@ -1060,21 +1602,33 @@ public final class Hud {
 		}
 	}
 
+	/**
+	 * The fuel page: an open ring (the gap at the bottom) filled as the tank is, the % in its middle and, in the gap,
+	 * about how many laps it lasts - what a lap burns as measured over our laps, before that the track's length at race
+	 * pace.
+	 */
 	private static void fuelPage(GuiGraphicsExtractor g, RaceSession s, float cx, float y) {
 		if (!Engine.fuelOn()) {
 			labelO(g, tr("laprace.hud.fuel_off"), Labels.UI, 3.2, cx, y + 12, 0, GREY);
 			return;
 		}
-		double frac = Engine.fuel / Engine.MAX_FUEL;
-		fill(g, cx - 38, y + 3, cx + 38, y + 7, 0x50000000);
-		fill(g, cx - 38, y + 3, cx - 38 + (float) (76 * frac), y + 7, frac < 0.2 ? 0xFFE8302A : 0xFFF2F2F2);
-		NUM.draw(g, Math.round(frac * 100) + "%", cx, y + 10, 0, WHITE, K);
-		String laps = tr("laprace.hud.fuel_laps", s.fuelPerLap > 0
-				? String.format(Locale.ROOT, "%.1f", Engine.fuel / s.fuelPerLap) : "--");
-		labelO(g, laps, Labels.UI, 3.2, cx, y + 18, 0, WHITE);
-		if (s.fuelPerLap > 0) {
-			labelO(g, tr("laprace.hud.fuel_per_lap", String.format(Locale.ROOT, "%.0f", s.fuelPerLap)), Labels.UI, 2.8,
-					cx, y + 25, 0, GREY);
+		boolean dark = dev.laprace.net.Breakdown.rebooting();
+		double frac = dark ? 0 : Math.clamp(dev.laprace.net.Breakdown.lie(Engine.fuel / Engine.MAX_FUEL, 0.7, 3), 0, 1);
+		double perLap = s.fuelPerLap;
+		if (perLap <= 0 && s.track != null) {
+			perLap = s.track.length * Engine.MAX_FUEL / 27000.0 * 0.93 * Engine.fuelRate();
+		}
+		double laps = dark ? -1 : perLap > 0 ? dev.laprace.net.Breakdown.lie(Engine.fuel / perLap, 8, 6) : -1;
+		float ry = y + FUEL_R + 2;
+		double px = K;
+		double a0 = 135, sweep = 270; // (from the lower left round the top to the lower right)
+		FUEL_TRACK.draw(g, cx, ry, a0, a0 + sweep, px);
+		Arcs lit = frac < 0.2 || laps >= 0 && laps < 2 ? FUEL_ARC_RED : laps >= 0 && laps < 4 ? FUEL_ARC_GOLD : FUEL_ARC;
+		lit.draw(g, cx, ry, a0, a0 + sweep * frac, px);
+		labelO(g, Math.round(frac * 100) + "%", Labels.BOLD, 6.2, cx, ry - 3.6f, 0, WHITE);
+		if (laps >= 0) {
+			labelO(g, "≈" + Fmt.laps(Math.round(Math.min(99.9, laps) * 10) / 10.0), Labels.BOLD, 3.0, cx, ry + FUEL_R - 3.2f, 0,
+					laps < 2 ? RED : laps < 4 ? dev.laprace.ui.Ui.GOLD : WHITE);
 		}
 	}
 
@@ -1196,6 +1750,24 @@ public final class Hud {
 			text = tr("laprace.hud.race_in", ServerRace.clockOf(Math.max(0, r.breakEnd - now) / 1000));
 		} else if (r.quali && "running".equals(r.status) && r.endAt > 0) {
 			text = tr("laprace.hud.quali_left", ServerRace.clockOf(Math.max(0, r.endAt - now) / 1000));
+		} else if ("grid".equals(r.status)) {
+			// the grid: are we on our spot (our own look, every tick), and how many others are not yet
+			String why = dev.laprace.cruise.RaceStart.spot();
+			ServerRace.Driver me = r.me();
+			if (why == null) {
+				why = me != null && me.spot() != null ? me.spot() : "wait";
+			} else if ("ok".equals(why) && me != null && "check".equals(me.spot())) {
+				why = "check";
+			}
+			long off = r.drivers.stream().filter(d -> !"ok".equals(d.spot())).count();
+			boolean ok = "ok".equals(why);
+			text = ok ? off > 0 ? tr("laprace.hud.grid_ok_wait", off) : tr("laprace.hud.grid_ok")
+					: tr("laprace.hud.grid_go", RaceScreen.spotText(why, dev.laprace.cruise.RaceStart.spotDist()));
+			double tw = Labels.width(text, Labels.BOLD, 3.8, K) + 14;
+			float x = (float) (W / 2 - tw / 2), y = 64;
+			dev.laprace.ui.Ui.fill(g, x, y, (float) tw, 11, 5.5f, alpha(ok ? 0xD82E9E5B : 0xD8C9902A), K);
+			label(g, text, Labels.BOLD, 3.8, W / 2, y + 3.6f, 0, WHITE);
+			return;
 		} else {
 			return;
 		}

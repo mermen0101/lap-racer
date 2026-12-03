@@ -4,6 +4,28 @@ package dev.laprace;
  * Times as 8:04.199 (minutes, seconds, thousandths). Over an hour (race clock): 1:12:43.560.
  */
 public final class Fmt {
+	/**
+	 * A number of laps in words, the ending as the language wants it: "1 круг", "3 круга", "5 кругов", "5,3 круга";
+	 * "1 lap", "2 laps", "5.3 laps". Whole numbers without a decimal, the rest with one.
+	 */
+	public static String laps(double n) {
+		boolean ru = net.minecraft.client.Minecraft.getInstance().getLanguageManager().getSelected().startsWith("ru");
+		boolean whole = Math.abs(n - Math.rint(n)) < 1e-9;
+		String num = whole ? Long.toString(Math.round(n)) : String.format(java.util.Locale.ROOT, "%.1f", n);
+		if (ru) {
+			num = num.replace('.', ',');
+			String w;
+			if (!whole) {
+				w = "круга";
+			} else {
+				long k = Math.abs(Math.round(n)) % 100;
+				w = k % 10 == 1 && k != 11 ? "круг" : k % 10 >= 2 && k % 10 <= 4 && (k < 12 || k > 14) ? "круга" : "кругов";
+			}
+			return num + " " + w;
+		}
+		return num + (whole && Math.round(n) == 1 ? " lap" : " laps");
+	}
+
 	private Fmt() {
 	}
 

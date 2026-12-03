@@ -68,7 +68,7 @@ public abstract class El {
 			switch (style) {
 				case PRIMARY -> {
 					Ui.fill(g, x, y, w, h, r, enabled ? Ui.mix(Ui.ACCENT, Ui.ACCENT_HI, hot) : Ui.CARD3, k);
-					fg = enabled ? 0xFFFFFFFF : Ui.DIM;
+					fg = enabled ? Ui.ON_ACCENT : Ui.DIM;
 				}
 				case DANGER -> {
 					Ui.fill(g, x, y, w, h, r, Ui.mix(0x00E8302A, 0x30E8302A, hot), k);
@@ -124,9 +124,9 @@ public abstract class El {
 		@Override
 		void draw(GuiGraphicsExtractor g, double mx, double my, double k) {
 			float r = h / 2.6f, sw = w / options.length;
+			int sel = get.getAsInt();
 			Ui.fill(g, x, y, w, h, r, Ui.CARD2, k);
 			Ui.ring(g, x, y, w, h, r, 0.6f, Ui.LINE, k);
-			int sel = get.getAsInt();
 			if (hoverSeg >= 0 && hoverSeg != sel) {
 				Ui.fill(g, x + hoverSeg * sw + 2, y + 2, sw - 4, h - 4, r - 1, Ui.CARD3, k);
 			}
@@ -134,7 +134,8 @@ public abstract class El {
 			float cap = Math.min(4.6f, h * 0.24f);
 			for (int i = 0; i < options.length; i++) {
 				float near = 1 - Math.min(1, Math.abs(pill - i));
-				Ui.text(g, options[i], Labels.BOLD, cap, x + i * sw + sw / 2, y + (h - cap) / 2, 0, Ui.mix(Ui.MUTED, 0xFFFFFFFF, Math.max(near, i == hoverSeg ? 0.6f : 0)), k);
+				int c = Ui.mix(Ui.mix(Ui.MUTED, Ui.FG, i == hoverSeg ? 0.6f : 0), Ui.ON_ACCENT, near);
+				Ui.text(g, options[i], Labels.BOLD, cap, x + i * sw + sw / 2, y + (h - cap) / 2, 0, c, k);
 			}
 		}
 
@@ -168,7 +169,7 @@ public abstract class El {
 
 		@Override
 		void draw(GuiGraphicsExtractor g, double mx, double my, double k) {
-			Ui.fill(g, x, y, w, h, 5, Ui.mix(Ui.mix(0x00222629, Ui.CARD2, hot), Ui.CARD3, lit), k);
+			Ui.fill(g, x, y, w, h, 5, Ui.mix(Ui.mix(Ui.CARD & 0x00FFFFFF, Ui.CARD2, hot), Ui.CARD3, lit), k);
 			if (lit > 0.01f) {
 				Ui.fill(g, x, y + 3, 2.5f, (h - 6) * lit, 1.2f, Ui.ACCENT, k);
 			}
@@ -207,7 +208,7 @@ public abstract class El {
 		@Override
 		void draw(GuiGraphicsExtractor g, double mx, double my, double k) {
 			float sh = Math.min(h, 13), sw = sh * 1.85f, sx = x + w - sw, sy = y + (h - sh) / 2;
-			Ui.fill(g, sx, sy, sw, sh, sh / 2, Ui.mix(Ui.mix(Ui.CARD3, 0xFF3A4048, hot), Ui.ACCENT, knob), k);
+			Ui.fill(g, sx, sy, sw, sh, sh / 2, Ui.mix(Ui.mix(Ui.CARD3, Ui.mix(Ui.CARD3, Ui.FG, 0.12f), hot), Ui.ACCENT, knob), k);
 			float d = sh - 4;
 			Ui.fill(g, sx + 2 + knob * (sw - sh), sy + 2, d, d, d / 2, 0xFFFFFFFF, k);
 			if (text != null) {
@@ -295,6 +296,56 @@ public abstract class El {
 		}
 	}
 
+	// ------------------------------------------------------------------ a row of a list, ticked on and off by a click
+
+	public static final class Check extends El {
+		private final Supplier<String> text, note;
+		private final java.util.function.BooleanSupplier on;
+		private final Runnable action;
+		private float tick = -1;
+
+		/** text: the row's name; note: muted on the right (null: none); a row not enabled shows its note, no box. */
+		public Check(Supplier<String> text, Supplier<String> note, java.util.function.BooleanSupplier on, Runnable action) {
+			this.text = text;
+			this.note = note;
+			this.on = on;
+			this.action = action;
+		}
+
+		@Override
+		void frame(double mx, double my) {
+			super.frame(mx, my);
+			float to = enabled && on.getAsBoolean() ? 1 : 0;
+			tick = tick < 0 ? to : Ui.ease(tick, to);
+		}
+
+		@Override
+		void draw(GuiGraphicsExtractor g, double mx, double my, double k) {
+			Ui.fill(g, x, y, w, h, 4, Ui.mix(Ui.mix(Ui.CARD2, Ui.CARD3, hot), Ui.mix(Ui.CARD2, Ui.ACCENT, 0.16f), tick), k);
+			float b = h - 6;
+			if (enabled) {
+				Ui.fill(g, x + 4, y + 3, b, b, 2.5f, Ui.mix(Ui.CARD3, Ui.ACCENT, tick), k);
+				Ui.ring(g, x + 4, y + 3, b, b, 2.5f, 0.6f, Ui.mix(Ui.LINE, Ui.ACCENT, Math.max(tick, hot * 0.6f)), k);
+				if (tick > 0.5f) {
+					Ui.fill(g, x + 4 + b * 0.28f, y + 3 + b * 0.28f, b * 0.44f, b * 0.44f, 1.2f, 0xFFFFFFFF, k);
+				}
+			}
+			Ui.text(g, text.get(), Labels.BOLD, 4.4, x + (enabled ? b + 10 : 7), y + (h - 4.4f) / 2, -1, enabled ? Ui.FG : Ui.MUTED, k);
+			String n = note == null ? null : note.get();
+			if (n != null && !n.isEmpty()) {
+				Ui.text(g, n, Labels.UI, 4, x + w - 6, y + (h - 4) / 2, 1, Ui.MUTED, k);
+			}
+		}
+
+		@Override
+		boolean click(double mx, double my) {
+			if (enabled) {
+				action.run();
+			}
+			return true;
+		}
+	}
+
 	// ------------------------------------------------------------------ a line of text (the game's edit box, in our frame)
 
 	public static final class Text extends El {
@@ -345,13 +396,13 @@ public abstract class El {
 		@Override
 		void draw(GuiGraphicsExtractor g, double mx, double my, double k) {
 			float r = h / 2.6f;
+			float cap = h * 0.3f;
 			Ui.fill(g, x, y, w, h, r, Ui.CARD2, k);
 			Ui.ring(g, x, y, w, h, r, 0.6f, Ui.LINE, k);
 			Ui.fill(g, x + 2, y + 2, h - 4, h - 4, r - 1, Ui.mix(Ui.CARD3, Ui.ACCENT, hotL), k);
 			Ui.fill(g, x + w - h + 2, y + 2, h - 4, h - 4, r - 1, Ui.mix(Ui.CARD3, Ui.ACCENT, hotR), k);
-			float cap = h * 0.3f;
-			Ui.text(g, "−", Labels.BOLD, cap, x + h / 2, y + (h - cap) / 2 - 0.3f, 0, Ui.mix(Ui.FG, 0xFFFFFFFF, hotL), k);
-			Ui.text(g, "+", Labels.BOLD, cap, x + w - h / 2, y + (h - cap) / 2 - 0.3f, 0, Ui.mix(Ui.FG, 0xFFFFFFFF, hotR), k);
+			Ui.text(g, "−", Labels.BOLD, cap, x + h / 2, y + (h - cap) / 2 - 0.3f, 0, Ui.mix(Ui.FG, Ui.ON_ACCENT, hotL), k);
+			Ui.text(g, "+", Labels.BOLD, cap, x + w - h / 2, y + (h - cap) / 2 - 0.3f, 0, Ui.mix(Ui.FG, Ui.ON_ACCENT, hotR), k);
 			float vc = h * 0.3f;
 			Ui.text(g, value.get(), Labels.BOLD, vc, x + w / 2, y + (h - vc) / 2, 0, Ui.FG, k);
 		}

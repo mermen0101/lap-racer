@@ -149,6 +149,122 @@ public final class Canvas {
 	}
 
 	/**
+	 * A rounded vessel filled up to {@code level} (y): only the part of the rounded rectangle below the level, so the
+	 * liquid takes the vessel's shape; {@code top} at its surface shading to {@code bottom} at the floor.
+	 */
+	public void fillTo(double x0, double y0, double x1, double y1, double r, double level, int top, int bottom) {
+		for (int y = (int) Math.floor(Math.max(y0, level)) - 1; y <= Math.ceil(y1); y++) {
+			double cover = Math.clamp(y + 1 - level, 0, 1); // (the surface row partly filled)
+			if (cover <= 0) {
+				continue;
+			}
+			double t = y1 - level < 1 ? 1 : Math.clamp((y + 0.5 - level) / (y1 - level), 0, 1);
+			int col = mix(top, bottom, t);
+			for (int x = (int) Math.floor(x0) - 1; x <= Math.ceil(x1); x++) {
+				double d = sdRound(x + 0.5, y + 0.5, x0, y0, x1, y1, r);
+				double a = Math.clamp(0.5 - d, 0, 1) * cover;
+				if (a > 0) {
+					blend(x, y, col, a);
+				}
+			}
+		}
+	}
+
+	private static int mix(int a, int b, double t) {
+		int r = 0;
+		for (int sh = 0; sh <= 24; sh += 8) {
+			int ca = (a >>> sh) & 0xFF, cb = (b >>> sh) & 0xFF;
+			r |= ((int) Math.round(ca + (cb - ca) * t) & 0xFF) << sh;
+		}
+		return r;
+	}
+
+	/** A colour for a point of a shape: u, v across it (0..1 left to right, top to bottom). */
+	@FunctionalInterface
+	public interface Shader {
+		int at(double u, double v);
+	}
+
+	/** A rounded rectangle painted point by point: gradients, brushed metal, cylinders. */
+	public void paint(double x0, double y0, double x1, double y1, double r, Shader s) {
+		double w_ = Math.max(1e-6, x1 - x0), h_ = Math.max(1e-6, y1 - y0);
+		for (int y = (int) Math.floor(y0) - 1; y <= Math.ceil(y1); y++) {
+			for (int x = (int) Math.floor(x0) - 1; x <= Math.ceil(x1); x++) {
+				double d = sdRound(x + 0.5, y + 0.5, x0, y0, x1, y1, r);
+				double a = Math.clamp(0.5 - d, 0, 1);
+				if (a > 0) {
+					blend(x, y, s.at(Math.clamp((x + 0.5 - x0) / w_, 0, 1), Math.clamp((y + 0.5 - y0) / h_, 0, 1)), a);
+				}
+			}
+		}
+	}
+
+	/** A disc painted point by point: u, v from -1 to 1 across it (the centre 0, 0). */
+	public void paintDisc(double cx, double cy, double r, Shader s) {
+		for (int y = (int) Math.floor(cy - r) - 1; y <= Math.ceil(cy + r); y++) {
+			for (int x = (int) Math.floor(cx - r) - 1; x <= Math.ceil(cx + r); x++) {
+				double dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+				double a = Math.clamp(r - Math.hypot(dx, dy) + 0.5, 0, 1);
+				if (a > 0) {
+					blend(x, y, s.at(dx / r, dy / r), a);
+				}
+			}
+		}
+	}
+
+	/** A soft shadow round a rounded rectangle: black at alpha, fading out over blur pixels. */
+	public void shadow(double x0, double y0, double x1, double y1, double r, double blur, double alpha) {
+		for (int y = (int) Math.floor(y0 - blur) - 1; y <= Math.ceil(y1 + blur); y++) {
+			for (int x = (int) Math.floor(x0 - blur) - 1; x <= Math.ceil(x1 + blur); x++) {
+				double d = sdRound(x + 0.5, y + 0.5, x0, y0, x1, y1, r);
+				double t = Math.clamp(1 - d / blur, 0, 1);
+				if (t > 0) {
+					blend(x, y, 0xFF000000, alpha * t * t);
+				}
+			}
+		}
+	}
+
+	/** A tube along the points: a dark edge, its colour, a light streak along its upper side. */
+	public void tube(double[] xs, double[] ys, double width, int color) {
+		for (int pass = 0; pass < 3; pass++) {
+			double wd = pass == 0 ? width : pass == 1 ? width * 0.72 : width * 0.22;
+			int c = pass == 0 ? shade(color, 0.45) : pass == 1 ? color : 0x66FFFFFF;
+			double off = pass == 2 ? -width * 0.18 : 0;
+			for (int i = 0; i + 1 < xs.length; i++) {
+				line(xs[i], ys[i] + off, xs[i + 1], ys[i + 1] + off, wd, c);
+			}
+		}
+	}
+
+	/** A colour made darker (f below 1) or lighter (f above 1), alpha kept. */
+	public static int shade(int c, double f) {
+		int a = c >>> 24, r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+		if (f <= 1) {
+			r = (int) (r * f);
+			g = (int) (g * f);
+			b = (int) (b * f);
+		} else {
+			double t = Math.min(1, f - 1);
+			r = (int) (r + (255 - r) * t);
+			g = (int) (g + (255 - g) * t);
+			b = (int) (b + (255 - b) * t);
+		}
+		return a << 24 | r << 16 | g << 8 | b;
+	}
+
+	/** Mixes two colours (t 0..1), alpha too. */
+	public static int lerp(int a, int b, double t) {
+		return mix(a, b, Math.clamp(t, 0, 1));
+	}
+
+	/** A steady pseudo-random 0..1 for an integer (brushed metal, grain). */
+	public static double hash(int n) {
+		n = (n << 13) ^ n;
+		return ((n * (n * n * 15731 + 789221) + 1376312589) & 0x7fffffff) / (double) 0x7fffffff;
+	}
+
+	/**
 	 * Rounded rectangle, anti-aliased: {@code fill} inside, and a {@code border}-wide ring of {@code line} on its
 	 * edge (no overlap between the two, so translucent colours stay exact).
 	 */

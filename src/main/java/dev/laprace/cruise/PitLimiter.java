@@ -87,10 +87,33 @@ public final class PitLimiter {
 		return hint = best;
 	}
 
+	/** The red flag: no faster than this anywhere (km/h), slowly to the pit lane. */
+	public static final double RED_KMH = 60;
+
 	public static Input apply(LocalPlayer p, Input in) {
 		active = false;
 		Minecraft mc = Minecraft.getInstance();
 		Entity boat = RaceSession.boatOf(p);
+		if (boat != null && !Cruise.enabled && dev.laprace.ServerRace.redForMe()) {
+			Input lane = laneLimit(mc, boat, in);
+			if (active && cap < RED_KMH / 3.6) {
+				return lane; // (in the pit lane its own limit, lower)
+			}
+			active = true;
+			cap = RED_KMH / 3.6;
+			double speed = Math.hypot(boat.getDeltaMovement().x, boat.getDeltaMovement().z) * 20;
+			if (speed > cap + 0.4) {
+				return new Input(false, true, in.left(), in.right(), in.jump(), in.shift(), in.sprint());
+			}
+			if (speed > cap - 0.6 && in.forward()) {
+				return new Input(false, in.backward(), in.left(), in.right(), in.jump(), in.shift(), in.sprint());
+			}
+			return in;
+		}
+		return laneLimit(mc, boat, in);
+	}
+
+	private static Input laneLimit(Minecraft mc, Entity boat, Input in) {
 		Track t = RaceSession.INSTANCE.track;
 		PitLane l = t == null ? null : PitLane.of(t);
 		if (Cruise.enabled || boat == null || l == null || mc.level == null) {

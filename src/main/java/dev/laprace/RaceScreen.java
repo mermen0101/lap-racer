@@ -37,7 +37,7 @@ public final class RaceScreen extends UiScreen {
 	private static boolean byTime;
 	private static int laps = 5, raceMin = 10;
 	private static int start;
-	private static int rollKmh = 80, countdownSec = 10, gridWaitSec = 120;
+	private static int rollKmh = 80, countdownSec = 10;
 	private static boolean lights;
 	private static int gridOrder;
 	private static int finishSec;
@@ -50,6 +50,8 @@ public final class RaceScreen extends UiScreen {
 	private static int radioFaults;
 	private static int fuelRate10 = 10, fuelStart = 100;
 	private static int pits, pitPenaltySec = 30;
+	/** All the settings shown, the rare ones too (else only the main ones). */
+	private static boolean more;
 
 	private static boolean hasQuali() {
 		return format != 0;
@@ -75,7 +77,6 @@ public final class RaceScreen extends UiScreen {
 		o.addProperty("lights", lights);
 		o.addProperty("line", line);
 		o.addProperty("radioFaults", radioFaults);
-		o.addProperty("gridWaitSec", gridWaitSec);
 		o.addProperty("gridOrder", ORDERS[gridOrder]);
 		o.addProperty("finishSec", finishSec);
 		o.addProperty("points", points);
@@ -86,6 +87,7 @@ public final class RaceScreen extends UiScreen {
 		o.addProperty("fuelStart", fuelStart);
 		o.addProperty("pits", pits);
 		o.addProperty("pitPenaltySec", pitPenaltySec);
+		Extra.get().raceOpts(o);
 		return o;
 	}
 
@@ -131,10 +133,17 @@ public final class RaceScreen extends UiScreen {
 		mc.gui.setScreen(new RaceScreen());
 	}
 
+	/** Dev: the setup's row labels as built now (the ui demo logs them). */
+	public List<String> devLabels() {
+		return rows.stream().map(Row::label).toList();
+	}
+
 	private static String stamp() {
 		ServerRace r = ServerRace.current();
-		return Backend.state() + "|" + (r == null ? "-" : r.id + r.status + r.drivers.size() + r.mine()) + "|" + RaceSession.INSTANCE.racing()
-				+ "|" + format + start + byTime + points + lights + pits + fuel + line + radioFaults + Backend.admin();
+		return Backend.state() + "|" + (r == null ? "-" : r.id + r.status + r.drivers.size() + r.mine() + r.invited.size() + r.invitedMe()
+				+ r.crewAskedMe() + r.crewAsks.size() + r.crews.toString().length()
+				+ r.invited.stream().filter(ServerRace.Invite::pending).count()) + "|" + RaceSession.INSTANCE.racing()
+				+ "|" + format + start + byTime + points + lights + pits + fuel + line + radioFaults + more + Extra.get().raceKey() + Backend.admin();
 	}
 
 	private static String tr(String key, Object... args) {
@@ -149,21 +158,21 @@ public final class RaceScreen extends UiScreen {
 		rows.add(new Row(tr(key), null));
 	}
 
-	private void set(String key, El el) {
+	void set(String key, El el) {
 		rows.add(new Row(tr(key), el));
 	}
 
-	private El.Stepper stepper(java.util.function.Supplier<String> value, java.util.function.IntConsumer step) {
+	El.Stepper stepper(java.util.function.Supplier<String> value, java.util.function.IntConsumer step) {
 		return new El.Stepper(value, step);
 	}
 
-	private El.Toggle toggle(java.util.function.BooleanSupplier get, java.util.function.Consumer<Boolean> set) {
+	El.Toggle toggle(java.util.function.BooleanSupplier get, java.util.function.Consumer<Boolean> set) {
 		return new El.Toggle(get, set, () -> tr(get.getAsBoolean() ? "laprace.ui.on" : "laprace.ui.off"));
 	}
 
 	/** With fuel on: how fast it burns, how full the tanks are at the start. */
 	private void fuelRows() {
-		if (!fuel) {
+		if (!fuel || !more) {
 			return;
 		}
 		set("laprace.ui.fuel_rate", stepper(() -> "×" + (fuelRate10 % 10 == 0 ? Integer.toString(fuelRate10 / 10) : fuelRate10 / 10 + "." + fuelRate10 % 10),
@@ -189,7 +198,9 @@ public final class RaceScreen extends UiScreen {
 		}
 		set("laprace.ui.format", new El.Segments(new String[] {tr("laprace.ui.f.race"), tr("laprace.ui.f.quali"), tr("laprace.ui.f.weekend"), tr("laprace.ui.f.time")},
 				() -> format, i -> format = i));
-		set("laprace.ui.max_drivers", stepper(() -> Integer.toString(maxDrivers), d -> maxDrivers = Math.clamp(maxDrivers + d, 2, 40)));
+		if (more) {
+			set("laprace.ui.max_drivers", stepper(() -> Integer.toString(maxDrivers), d -> maxDrivers = Math.clamp(maxDrivers + d, 2, 40)));
+		}
 
 		if (!hasRace()) {
 			// (a race has its own fuel row with the pits)
@@ -200,9 +211,11 @@ public final class RaceScreen extends UiScreen {
 		if (hasQuali()) {
 			section(format == 3 ? "laprace.ui.sec.time" : "laprace.ui.sec.quali");
 			set("laprace.ui.duration", stepper(() -> tr("laprace.quali.minutes", qualiMin), d -> qualiMin = Math.clamp(qualiMin + d, 1, 60)));
-			set("laprace.ui.flag_lap", toggle(() -> flagLap, v -> flagLap = v));
-			set("laprace.ui.max_laps", stepper(() -> qualiMaxLaps == 0 ? tr("laprace.ui.unlimited") : Integer.toString(qualiMaxLaps),
-					d -> qualiMaxLaps = Math.clamp(qualiMaxLaps + d, 0, 30)));
+			if (more) {
+				set("laprace.ui.flag_lap", toggle(() -> flagLap, v -> flagLap = v));
+				set("laprace.ui.max_laps", stepper(() -> qualiMaxLaps == 0 ? tr("laprace.ui.unlimited") : Integer.toString(qualiMaxLaps),
+						d -> qualiMaxLaps = Math.clamp(qualiMaxLaps + d, 0, 30)));
+			}
 		}
 		if (format == 2) {
 			section("laprace.ui.sec.break");
@@ -219,40 +232,45 @@ public final class RaceScreen extends UiScreen {
 			section("laprace.ui.sec.start");
 			set("laprace.ui.start", new El.Segments(new String[] {tr("laprace.ui.start.self"), tr("laprace.ui.start.grid"), tr("laprace.ui.start.rolling")},
 					() -> start, i -> start = i));
-			if (start == 2) {
+			if (more && start == 2) {
 				set("laprace.ui.roll_speed", stepper(() -> rollKmh + " " + net.minecraft.client.resources.language.I18n.get("laprace.unit.kmh"), d -> rollKmh = Math.clamp(rollKmh + d * 5, 30, 80)));
-			} else {
+			} else if (more) {
 				set("laprace.ui.signal", new El.Segments(new String[] {tr("laprace.ui.signal.count"), tr("laprace.ui.signal.lights")},
 						() -> lights ? 1 : 0, i -> lights = i == 1));
 				if (!lights) {
 					set("laprace.ui.countdown", stepper(() -> countdownSec + " " + net.minecraft.client.resources.language.I18n.get("laprace.unit.s"), d -> countdownSec = Math.clamp(countdownSec + d, 3, 30)));
 				}
 			}
-			if (start == 1) {
-				set("laprace.ui.grid_wait", stepper(() -> mmss(gridWaitSec), d -> gridWaitSec = Math.clamp(gridWaitSec + d * 30, 30, 600)));
-			}
-			if (start != 0) {
+			if (start != 0 && more) {
 				set("laprace.ui.grid_order", stepper(() -> tr("laprace.ui.order." + ORDERS[gridOrder]), d -> gridOrder = Math.floorMod(gridOrder + d, ORDERS.length)));
 			}
-			set("laprace.ui.radio_faults", new El.Segments(new String[] {tr("laprace.ui.radio_faults.0"), tr("laprace.ui.radio_faults.1"), tr("laprace.ui.radio_faults.2")},
-					() -> radioFaults, i -> radioFaults = i));
-			set("laprace.ui.line", new El.Segments(new String[] {tr("laprace.ui.line.on"), tr("laprace.ui.line.off")}, () -> line ? 0 : 1, i -> line = i == 0));
+			if (more) {
+				set("laprace.ui.radio_faults", new El.Segments(new String[] {tr("laprace.ui.radio_faults.0"), tr("laprace.ui.radio_faults.1")},
+						() -> radioFaults > 0 ? 1 : 0, i -> radioFaults = i));
+				set("laprace.ui.line", new El.Segments(new String[] {tr("laprace.ui.line.on"), tr("laprace.ui.line.off")}, () -> line ? 0 : 1, i -> line = i == 0));
+			}
+			Extra.get().raceRows(this, more);
 			section("laprace.ui.sec.pits");
 			set("laprace.ui.fuel", toggle(() -> fuel, v -> fuel = v));
 			fuelRows();
 			set("laprace.ui.pits", stepper(() -> pits == 0 ? tr("laprace.ui.none_pits") : Integer.toString(pits), d -> pits = Math.clamp(pits + d, 0, 5)));
-			if (pits > 0) {
+			if (pits > 0 && more) {
 				set("laprace.ui.pit_penalty", stepper(() -> pitPenaltySec == 0 ? tr("laprace.ui.dsq") : "+" + pitPenaltySec + " " + net.minecraft.client.resources.language.I18n.get("laprace.unit.s"),
 						d -> pitPenaltySec = Math.clamp(pitPenaltySec + d * 5, 0, 300)));
 			}
 			section("laprace.ui.sec.finish");
-			set("laprace.ui.finish_time", stepper(() -> finishSec == 0 ? tr("laprace.ui.auto") : mmss(finishSec),
-					d -> finishSec = Math.clamp(finishSec + d * 30, 0, 900)));
+			if (more) {
+				set("laprace.ui.finish_time", stepper(() -> finishSec == 0 ? tr("laprace.ui.auto") : mmss(finishSec),
+						d -> finishSec = Math.clamp(finishSec + d * 30, 0, 900)));
+			}
 			set("laprace.ui.points", toggle(() -> points, v -> points = v));
-			if (points) {
+			if (points && more) {
 				set("laprace.ui.fastest_point", toggle(() -> fastestLapPoint, v -> fastestLapPoint = v));
 			}
 		}
+		// the rare settings: shown on demand (their values kept when hidden)
+		section("laprace.ui.sec.more");
+		set("laprace.ui.more", toggle(() -> more, v -> more = v));
 	}
 
 	@Override
@@ -308,7 +326,13 @@ public final class RaceScreen extends UiScreen {
 			}
 		} else {
 			W = 300;
-			float inner = online ? 22 + Math.max(1, r.drivers.size()) * 17 + 12 + 26 : 30;
+			int listN = online ? Math.max(1, r.drivers.size() + r.invited.size()) : 0;
+			boolean hint = online && !r.mine() && !r.hosting() && ("open".equals(r.status) || "break".equals(r.status));
+			// the host's invitations: a button right under the players (it opens the invitation window)
+			boolean inviting = online && !r.invitedMe() && (r.hosting() || Backend.admin()) && ("open".equals(r.status) || "break".equals(r.status));
+			// an amateur race: a driver asks a pit crew for it (and sees whom they have)
+			boolean crewing = online && r.crewIsMine();
+			float inner = online ? 22 + listN * 17 + 12 + 26 + (hint ? 14 : 0) + (inviting ? 26 : 0) + (crewing ? 26 : 0) : 30;
 			ch = 62 + inner + PAD;
 			cx0 = (width - W) / 2f;
 			cy0 = Math.max(10, (height - ch - bottomBtn) / 2f);
@@ -316,14 +340,46 @@ public final class RaceScreen extends UiScreen {
 			if (online) {
 				float x = cx0 + PAD, w = W - 2 * PAD, y = cy0 + 62;
 				listY = y + 22;
-				y = listY + Math.max(1, r.drivers.size()) * 17 + 12;
+				y = listY + listN * 17 + 4 + (hint ? 14 : 0);
+				if (inviting) {
+					add(new El.Button(() -> tr("laprace.invite.open"), El.Style.GHOST, () -> InviteScreen.open(minecraft)), x, y, w, 20);
+					y += 26;
+				}
+				if (crewing) {
+					add(new El.Button(() -> {
+						ServerRace.Crew t = r.myTeam();
+						return t == null || t.members().isEmpty() ? tr("laprace.crew.ask_open") : tr("laprace.crew.ask_have", String.join(", ", t.members()));
+					}, El.Style.GHOST, () -> InviteScreen.openCrew(minecraft)), x, y, w, 20);
+					y += 26;
+				}
+				y += 8;
 				boolean open = "open".equals(r.status) || "break".equals(r.status);
-				boolean boss = r.hosting() || Backend.admin();
+				boolean boss = (r.hosting() || Backend.admin()) && !r.invitedMe(); // (asked in: the answer alone)
+				// the host takes an invitation back or a driver off the race (before it is under way): a cross on the row
+				if (boss && (open || "grid".equals(r.status))) {
+					float ry = listY;
+					for (ServerRace.Driver d : r.drivers) {
+						if (!d.name().equalsIgnoreCase(r.hostName)) {
+							add(new El.Button(() -> "×", El.Style.GHOST, () -> ServerRace.uninvite(d.uuid())), x + w - 15, ry + 2, 13, 11);
+						}
+						ry += 17;
+					}
+					for (ServerRace.Invite i : r.invited) {
+						add(new El.Button(() -> "×", El.Style.GHOST, () -> ServerRace.uninvite(i.uuid())), x + w - 15, ry + 2, 13, 11);
+						ry += 17;
+					}
+				}
 				List<El> btns = new ArrayList<>();
-				if (open) {
-					boolean mine = r.mine();
-					btns.add(new El.Button(() -> tr(mine ? "laprace.race.leave" : "laprace.race.join"), mine ? El.Style.GHOST : El.Style.PRIMARY,
-							() -> ServerRace.simple(mine ? "leave" : "join")));
+				if (open && r.crewAskedMe() != null && !r.mine()) {
+					// asked to be a driver's pit crew for this race: the answer
+					btns.add(new El.Button(() -> tr("laprace.crew.accept", r.crewAskedMe()), El.Style.PRIMARY, () -> ServerRace.simple("crew-accept")));
+					btns.add(new El.Button(() -> tr("laprace.invite.decline"), El.Style.GHOST, () -> ServerRace.simple("crew-decline")));
+				} else if (open && r.invitedMe()) {
+					// asked in: the answer
+					btns.add(new El.Button(() -> tr("laprace.invite.accept"), El.Style.PRIMARY, () -> ServerRace.simple("accept")));
+					btns.add(new El.Button(() -> tr("laprace.invite.decline"), El.Style.GHOST, () -> ServerRace.simple("decline")));
+				} else if (open && r.mine() && !r.hosting()) {
+					btns.add(new El.Button(() -> tr("laprace.race.leave"), El.Style.GHOST, () -> ServerRace.simple("leave")));
 				}
 				if (boss && open) {
 					btns.add(new El.Button(() -> tr("laprace.race.start"), El.Style.PRIMARY, () -> ServerRace.simple("start")));
@@ -394,7 +450,7 @@ public final class RaceScreen extends UiScreen {
 			case "quali" -> tr("laprace.quali.format.quali");
 			default -> tr("laprace.ui.f.race");
 		};
-		return (r.tour() ? tr("laprace.race.kind.tour") : tr("laprace.race.kind.amateur")) + " · " + f;
+		return r.tour() ? tr("laprace.race.kind.tour") + " · " + f : f; // (an ordinary one: just what it is)
 	}
 
 	/** Its settings, in a line. */
@@ -415,6 +471,7 @@ public final class RaceScreen extends UiScreen {
 				p.add(tr("laprace.ui.pits_n", r.opt("pits", 0)));
 			}
 		}
+		Extra.get().raceSummary(r, p);
 		if (r.optOn("fuel")) {
 			int rate = r.opt("fuelRate10", 10);
 			p.add(tr("laprace.ui.fuel_on") + (rate != 10 ? " ×" + (rate % 10 == 0 ? Integer.toString(rate / 10) : rate / 10 + "." + rate % 10) : ""));
@@ -493,9 +550,11 @@ public final class RaceScreen extends UiScreen {
 			Ui.text(g, right, Labels.BOLD, 4.2, x1, sy + 4, 1, Ui.FG, k);
 			List<ServerRace.Driver> ds = r.drivers;
 			float y = listY;
-			if (ds.isEmpty()) {
+			if (ds.isEmpty() && r.invited.isEmpty()) {
 				Ui.text(g, tr("laprace.race.nobody"), Labels.UI, 4.4, cx0 + W / 2, y + 5, 0, Ui.DIM, k);
 			}
+			boolean boss = (r.hosting() || Backend.admin()) && !r.invitedMe() && ("open".equals(r.status) || "break".equals(r.status) || "grid".equals(r.status));
+			boolean grid = "grid".equals(r.status);
 			boolean numbered = running || "grid".equals(r.status) || "formation".equals(r.status) || "countdown".equals(r.status) || "break".equals(r.status);
 			String me = minecraft.player == null ? "" : minecraft.player.getGameProfile().name();
 			for (ServerRace.Driver d : ds) {
@@ -511,7 +570,12 @@ public final class RaceScreen extends UiScreen {
 					Ui.text(g, tr("laprace.ui.host").toUpperCase(Locale.ROOT), Labels.BOLD, 3, x + (numbered ? 22 : 7) + nw + 5, y + 6, -1, Ui.DIM, k);
 				}
 				String rt = "";
-				if (running && r.quali) {
+				int rtColor = Ui.MUTED;
+				if (grid && d.spot() != null) {
+					// the grid: on the spot, or why not
+					rt = spotText(d.spot(), d.spotD());
+					rtColor = "ok".equals(d.spot()) ? Ui.GREEN : Ui.GOLD;
+				} else if (running && r.quali) {
 					rt = d.best() > 0 ? Fmt.time(d.best() / 1000.0) : "—";
 				} else if (running) {
 					rt = d.finished() ? Fmt.time(d.time() / 1000.0) : tr("laprace.race.lap_n", d.laps());
@@ -519,10 +583,36 @@ public final class RaceScreen extends UiScreen {
 						rt = tr("laprace.ui.pit_count", d.pits(), r.opt("pits", 0)) + "   " + rt;
 					}
 				}
-				Ui.text(g, rt, Labels.UI, 4.2, x1 - 6, y + 5.4f, 1, Ui.MUTED, k);
+				boolean cross = boss && !d.name().equalsIgnoreCase(r.hostName);
+				Ui.text(g, rt, Labels.UI, 4.2, x1 - 6 - (cross ? 14 : 0), y + 5.4f, 1, rtColor, k);
 				y += 17;
 			}
+			// asked in, not answered yet (or said no): under the drivers, dimmed
+			for (ServerRace.Invite i : r.invited) {
+				boolean self = i.name().equalsIgnoreCase(me);
+				Ui.fill(g, x, y, x1 - x, 15, 4, self ? 0x26E8302A : Ui.mix(Ui.CARD2, Ui.CARD, 0.5f), k);
+				Ui.text(g, i.name(), Labels.BOLD, 4.4, x + (numbered ? 22 : 7), y + 5.3f, -1, Ui.MUTED, k);
+				Ui.text(g, tr(i.pending() ? "laprace.invite.state.pending" : "laprace.invite.state.declined"), Labels.UI, 4.2,
+						x1 - 6 - (boss ? 14 : 0), y + 5.4f, 1, i.pending() ? Ui.DIM : 0xFFE8302A, k);
+				y += 17;
+			}
+			if (!r.mine() && !r.invitedMe() && !r.hosting() && ("open".equals(r.status) || "break".equals(r.status))) {
+				Ui.text(g, tr("laprace.invite.only"), Labels.UI, 4, cx0 + W / 2, y + 4, 0, Ui.DIM, k);
+			} else if (r.invitedMe()) {
+				Ui.text(g, tr(r.tour() ? "laprace.invite.you_tour" : "laprace.invite.you", r.hostName), Labels.BOLD, 4, cx0 + W / 2, y + 2, 0,
+						r.tour() ? Ui.GOLD : Ui.ACCENT, k);
+			}
 		}
+	}
+
+	/** A grid spot's state in a few words: "ok" or why not (see the server's Lobby.spotOf); d: the nose off the mark. */
+	public static String spotText(String why, double d) {
+		return switch (why) {
+			case "short" -> tr("laprace.grid.short", String.format(Locale.ROOT, "%.1f", Math.abs(d)));
+			case "over" -> tr("laprace.grid.over", String.format(Locale.ROOT, "%.1f", Math.abs(d)));
+			case "ok", "side", "angle", "moving", "boat", "away", "wait", "offline", "check" -> tr("laprace.grid." + why);
+			default -> tr("laprace.grid.away");
+		};
 	}
 
 	@Override

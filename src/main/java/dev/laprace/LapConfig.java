@@ -38,6 +38,8 @@ public final class LapConfig {
 	/** Whom the ghost drives: our best lap, the track record, nobody; how see-through it is (%: how much shows). */
 	public GhostWith ghostWith = GhostWith.MINE;
 	public int ghostOpacity = 45;
+	/** Per track, the lap (server id) the ghost drives when it drives someone else's; none: the track record. */
+	public java.util.Map<String, Long> ghostLaps = new java.util.HashMap<>();
 
 	public enum GhostWith {
 		MINE, RECORD, OFF
@@ -77,6 +79,8 @@ public final class LapConfig {
 	public int joinDistance = 20;
 	/** Further than this from the centre line in practice: the lap is not timed. */
 	public int offTrackDistance = 25;
+	/** The first-entry welcome and the settings tour: done (or skipped) - not offered again by itself. */
+	public boolean tourDone;
 	// ---- HUD
 	public boolean showHud = true;
 	/** What the HUD shows: everything, the least (time, speed), or one's own pick of its parts. */
@@ -111,7 +115,6 @@ public final class LapConfig {
 	public double hudScale = 1.0;
 	public int panelOpacity = 100;
 	public boolean sounds = true;
-	public boolean chatLapTimes = false;
 	public boolean showLapList = true;
 	/** Inter / Orbitron instead of the game's pixel font. */
 	public boolean gtFonts = true;
@@ -130,9 +133,21 @@ public final class LapConfig {
 	public boolean engineSound = true;
 	/** Its volume, 0..100. */
 	public int engineVolume = 50;
+	/**
+	 * Which engine is heard: "ours" (the live V12 first made for Lap Race), an engine-sim engine's key (live, its
+	 * redline at our 13 000 rpm - see sound.EngineDefs), or "loops" (the old recorded loops).
+	 */
+	public String engineModel = dev.laprace.sound.EngineDefs.OURS;
+	/** The live engine's pitch, in semitones (-12..12): the whole range up or down, to taste. */
+	public int enginePitch = -3;
 	// ---- Lap Race server (docs/server-plan.md)
-	/** Connect to the Lap Race server: sign in with the Minecraft account, send laps and the live position. */
-	public boolean online = true;
+	/**
+	 * Connect to the Lap Race server: sign in with the Minecraft account, send laps and the live position. Off until
+	 * the player agrees (ConsentScreen, or the settings).
+	 */
+	public boolean online = false;
+	/** The player has answered whether the mod may go online (until then it stays offline). */
+	public boolean onlineAsked = false;
 	public String serverUrl = dev.laprace.common.Protocol.DEFAULT_URL;
 	/** The old default (the organiser's computer) moved to the real server once. */
 	public boolean serverMoved = false;
@@ -190,6 +205,9 @@ public final class LapConfig {
 		} catch (Exception e) {
 			INSTANCE = new LapConfig();
 		}
+		if (!INSTANCE.onlineAsked) {
+			INSTANCE.online = false; // (older settings were on without asking: off until the player says yes)
+		}
 		INSTANCE.clamp();
 	}
 
@@ -228,6 +246,9 @@ public final class LapConfig {
 			ghost = true;
 		}
 		ghostOpacity = Math.clamp(ghostOpacity, 15, 90);
+		if (ghostLaps == null) {
+			ghostLaps = new java.util.HashMap<>();
+		}
 		if (hudPreset == null) {
 			hudPreset = HudPreset.CUSTOM; // (an old file: its parts as they were)
 		}
@@ -261,7 +282,6 @@ public final class LapConfig {
 		joinDistance = 20;
 		offTrackDistance = 25;
 		replaceBoatHud = true;
-		chatLapTimes = false;
 		notifyWhere = Notify.Where.RIGHT;
 		cruiseSteeringCalm = 10;
 		cruiseCameraFollowsTravel = true;
@@ -281,6 +301,7 @@ public final class LapConfig {
 		}
 		pitStopSeconds = Math.clamp(pitStopSeconds, 1, 30);
 		engineVolume = Math.clamp(engineVolume, 0, 100);
+		enginePitch = Math.clamp(enginePitch, -12, 12);
 		if (pitMode == null) {
 			pitMode = PitMode.AUTO;
 		}

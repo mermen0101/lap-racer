@@ -54,9 +54,19 @@ public final class Cruise {
 	public static double brake;
 	/** Pit stop: ticks left standing in the box. */
 	public static int stopLeft;
+	/** This stop is the team crew's (a server race): we stand until the server lets us go; when it began; a "leave" asked when. */
+	private static boolean crewStop;
+	private static long crewStopAt, leaveAskedAt;
+	private static boolean leaveTold;
+
+	/** Standing in the box for the team's crew (no filling up on our own then: the crew pour it). */
+	public static boolean crewStop() {
+		return crewStop && enabled && mode == Mode.PIT_STOP;
+	}
 
 	private static Track track;
 	private static List<double[]> pts;
+	private static int ptsEpoch;
 	/** The path the planner follows now: the track's line, or the pit lane (padded with track). */
 	private static List<double[]> path;
 	private static PitLane lane;
@@ -102,13 +112,42 @@ public final class Cruise {
 		PLANNER.reset();
 	}
 
+	/** The black flag: the autopilot has the car to our box (keys locked) until it is parked there. */
+	public static boolean toBoxLocked;
+
+	/**
+	 * The black flag: straight into our box (the team's; the pit lane's next entry, no half lap first), at the red flag's
+	 * pace, the keys locked; parked there (no pit stop).
+	 */
+	public static void toBox(Minecraft mc) {
+		if (mc.player == null || RaceSession.boatOf(mc.player) == null || RaceSession.INSTANCE.track == null) {
+			return;
+		}
+		toBoxLocked = true;
+		if (enabled && inPits()) {
+			parkAfterPit = true; // (in the lane already: it stops at the box and stays)
+			return;
+		}
+		enabled = true;
+		mode = Mode.COOLDOWN;
+		path = null;
+		handBack = false;
+		parkAfterPit = true;
+		Racer me = RaceSession.INSTANCE.self;
+		coolStartS = me != null ? me.s : 0;
+		coolHalfway = true;
+		reset();
+		dev.laprace.Notify.show(mc, Component.translatable("laprace.black.to_box"));
+	}
+
 	public static void toggle(Minecraft mc) {
 		LocalPlayer p = mc.player;
 		if (p == null) {
 			return;
 		}
 		if (enabled) {
-			if (inPits()) {
+			boolean race = dev.laprace.ServerRace.current() != null && dev.laprace.ServerRace.current().mine();
+			if (toBoxLocked || inPits() && race && stuckTicks < 40) {
 				dev.laprace.Notify.show(Minecraft.getInstance(), Component.translatable("laprace.msg.pit_locked"));
 				return;
 			}
@@ -139,8 +178,17 @@ public final class Cruise {
 		reset();
 	}
 
+	/** Leaving the world: nothing of the autopilot carried into the next one. */
+	public static void forget() {
+		disable(null, null);
+		parkAfterPit = false;
+		crewStop = false;
+		stuckTicks = 0;
+	}
+
 	public static void disable(LocalPlayer p, Component why) {
 		enabled = false;
+		toBoxLocked = false;
 		mode = Mode.TRACK;
 		path = null;
 		recovering = false;
@@ -171,6 +219,38 @@ public final class Cruise {
 
 	private static double pitBps() {
 		return LapConfig.INSTANCE.pitLimitKmh / 3.6;
+	}
+
+	/**
+	 * Standing for the crew: the tank as they fill it, off when the server says so. With no crew, W leaves once the
+	 * engine is done. If the server says nothing (an older one), the stop of our own after all.
+	 */
+	private static void crewWait(net.minecraft.world.entity.player.Player p, Input original) {
+		long now = System.currentTimeMillis();
+		String me = p.getGameProfile().name();
+		double go = dev.laprace.net.PitStop.released(me, crewStopAt);
+		dev.laprace.net.PitStop.State st = dev.laprace.net.PitStop.current();
+		if (go >= 0) {
+			dev.laprace.Engine.fuel = dev.laprace.Engine.MAX_FUEL * go / 100;
+			stopLeft = 1;
+			crewStop = false;
+		} else if (st != null && st.driver().equalsIgnoreCase(me)) {
+			dev.laprace.Engine.fuel = dev.laprace.Engine.MAX_FUEL * st.fuelNow() / 100;
+			if (st.noCrew() && st.engineDone()) {
+				if (!leaveTold) {
+					leaveTold = true;
+					dev.laprace.Notify.show(Minecraft.getInstance(), Component.translatable("laprace.pit.leave_hint",
+							Component.keybind("key.forward").getString()));
+				}
+				if (original.forward() && now - leaveAskedAt > 1000) {
+					leaveAskedAt = now;
+					dev.laprace.net.PitStop.leave();
+				}
+			}
+		} else if (st == null && now - crewStopAt > 3000) {
+			crewStop = false; // (no word from the server: the stop of our own)
+			stopLeft = (int) Math.round((LapConfig.INSTANCE.pitStopSeconds + PitLane.HANDICAP_S) * 20);
+		}
 	}
 
 	private static void enterPit(Track t, PitLane l, boolean park) {
@@ -207,7 +287,7 @@ public final class Cruise {
 		// going its way - the lane point nearest to it must be that one or one after it
 		int from = l.entryAt();
 		int best = -1;
-		double bd = 36;
+		double bd = 9; // (3 blocks: the lane itself, not the track beside its wall)
 		for (int k = Math.max(0, from - 20); k < Math.min(l.pts.size() - 1, from + 14); k++) {
 			double[] q = l.pts.get(k);
 			double d = (q[0] - boat.getX()) * (q[0] - boat.getX()) + (q[2] - boat.getZ()) * (q[2] - boat.getZ());
@@ -219,7 +299,7 @@ public final class Cruise {
 		if (best >= from) {
 			int i = best;
 			double[] q = l.pts.get(i), r = l.pts.get(i + 1);
-			if ((r[0] - q[0]) * v.x + (r[2] - q[2]) * v.z > 0) {
+			if ((r[0] - q[0]) * v.x + (r[2] - q[2]) * v.z > 0 && clearTo(mc, boat, q)) {
 				handBack = !enabled;
 				enabled = true;
 				reset();
@@ -231,6 +311,17 @@ public final class Cruise {
 			}
 		}
 	}
+
+	/** Nothing solid between the car and this lane point (a wall between: the car is on the track, not in the lane). */
+	private static boolean clearTo(Minecraft mc, Entity boat, double[] q) {
+		Vec3 from = new Vec3(boat.getX(), boat.getY() + 0.5, boat.getZ());
+		Vec3 to = new Vec3(q[0], boat.getY() + 0.5, q[2]);
+		return mc.level.clip(new net.minecraft.world.level.ClipContext(from, to, net.minecraft.world.level.ClipContext.Block.COLLIDER,
+				net.minecraft.world.level.ClipContext.Fluid.NONE, boat)).getType() == net.minecraft.world.phys.HitResult.Type.MISS;
+	}
+
+	/** Ticks the car has stood still on its way into the pits (stuck against something). */
+	private static int stuckTicks;
 
 	public static boolean backingUp() {
 		return backingUp;
@@ -246,13 +337,48 @@ public final class Cruise {
 
 	/** Points of path before the box where the hard stop takes over, and after it where the launch hands back. */
 	private static final int DOCK_FROM = 70, LAUNCH_TO = 12;
+	/** How far beside the spot a stop still counts as in the box (blocks). */
+	private static final double SIDE_OK = 1.1;
 	/** Braking the stop counts on (blocks/s^2); a boat with its bow turned back does about 16. */
 	private static final double DOCK_DECEL = 8.0;
 	/** Speed of the move over into the box's line (blocks/s): slow enough to stop on the spot in its last 6 blocks. */
 	private static final double SHIFT_BPS = 4.5;
 	/** The last stretch is planned from this many points before the box, entered at up to this speed (blocks/s). */
-	private static final int PLAN_FROM = 40;
+	private static final int PLAN_FROM = PitLane.PLAN_FROM;
 	private static final double PLAN_BPS = 12.0;
+
+	/**
+	 * Speed at which the box planning takes over: PLAN_BPS with its full PLAN_FROM points to the spot; slower when it
+	 * starts nearer (a box right after the lane's bend), so it still has room to stop on the spot nose first.
+	 */
+	/**
+	 * Past the lane's end the car is back on its own track only within a few blocks of it: route2's way out of pit 1
+	 * runs on for hundreds of blocks away from route2 (and near another piece of it) - handed over there, the track
+	 * planner would take that other piece.
+	 */
+	private static boolean backOnTrack(Track t, LocalPlayer p) {
+		Entity boat = RaceSession.boatOf(p);
+		if (boat == null) {
+			return true;
+		}
+		Track.Projection q = new Track.Projection();
+		t.project(boat.getX(), boat.getZ(), -1, q);
+		return q.off < 8 || idx >= path.size() - 2;
+	}
+
+	/** Alongside another box's zone the boat keeps this much further from the boxes than the lane's line (blocks). */
+	private static final double CLEAR = PitLane.CLEAR;
+	/** Speed at the start of the free stretch before the box, where the move over into it begins (blocks/s). */
+	private static final double GAP_BPS = 5.0;
+
+	/** A box right after the lane's bend: the bend taken at this (blocks/s), from this many points before planFrom. */
+	private static final double BEND_BPS = 9.0;
+	private static final int BEND_LEAD = 45;
+
+	private static double planBps(PitLane l) {
+		int room = l.stopIdx - l.planFrom;
+		return room >= PLAN_FROM ? PLAN_BPS : Math.max(SHIFT_BPS + 1, PLAN_BPS * room / PLAN_FROM);
+	}
 
 	/**
 	 * Steering and thrust that move the boat at {@code speed} (blocks/s) towards (ex, ez) from where it is - or,
@@ -454,8 +580,26 @@ public final class Cruise {
 			side = ex * l.stopDz - ez * l.stopDx;
 			double vSide = (vx * l.stopDz - vz * l.stopDx) * 20;
 			double off = Math.abs(Mth.wrapDegrees(yaw - lineYaw));
-			double near = along < 8 ? 2.0 : 0.3;
-			c += near * side * side + (along < 6 ? 1.0 * vSide * vSide : along < 12 ? 0.5 * vSide * vSide : 0)
+			// off the box's line is paid for well before the last stretch: a boat still beside it at 8 blocks (thrown
+			// out of the lane's last bend, pit 1) has no room left to move over, crawls in sideways and stops turned
+			double near = along < 8 ? 2.0 : along < 25 ? 1.0 : 0.3;
+			double lineCost;
+			if (along > l.freeIn) {
+				// alongside another box's zone: on the lane's line, never over towards the boxes (others' ground)
+				// (the lane's line runs at the zones' edge: the boat's own half-width further out, its side stays off them)
+				double toBoxes = (l.laneSide - side) * Math.signum(l.laneSide) + CLEAR;
+				lineCost = 1.5 * toBoxes * toBoxes + (toBoxes > 0 ? 60 * toBoxes * toBoxes : 0);
+				// and slow enough by the free stretch to move over into the box within it (on ice a boat moves sideways
+				// only so fast: at speed it reached its box still beside it and crawled in across the lane)
+				double fwdHere = (vx * l.stopDx + vz * l.stopDz) * 20;
+				double byGap = allowedSpeed(Math.max(0, along - l.freeIn), f, GAP_BPS);
+				if (fwdHere > byGap) {
+					lineCost += 3 * (fwdHere - byGap) * (fwdHere - byGap);
+				}
+			} else {
+				lineCost = near * side * side;
+			}
+			c += lineCost + (along < 6 ? 1.0 * vSide * vSide : along < 12 ? 0.5 * vSide * vSide : 0)
 					+ (along < -0.2 ? 40 * along * along : 0) + (off > 35 ? 0.5 * (off - 35) * (off - 35) : 0);
 			// faster than it can still stop on the spot from: seen at every step, not only when it is too late (a
 			// boat that arrives too fast slides past and has to back up)
@@ -463,8 +607,7 @@ public final class Cruise {
 			double canStop = allowedSpeed(Math.max(0, along - 0.3), f, 0) + 0.3;
 			if (fwdNow > canStop) {
 				c += 4 * (fwdNow - canStop) * (fwdNow - canStop);
-			}
-			c += 0.5 * Math.max(0, along); // the sooner there the better
+			}			c += 0.5 * Math.max(0, along); // the sooner there the better
 			// off the ice before the box (the red wool along the lane's edge, the snow): never a brake to lean on - it
 			// is S that slows the car, the boundary is not to be touched (the box's own pad, the last blocks: allowed)
 			if (along > 3 && f < 0.97f) {
@@ -559,13 +702,18 @@ public final class Cruise {
 
 	/** Development: straight into the pit lane from wherever the boat is (the planner finds its way onto it). */
 	public static void devPit(Minecraft mc) {
+		devPit(mc, true);
+	}
+
+	/** Dev: into the pits now; handBack false: the autopilot carries on round the track after (as when it drove). */
+	public static void devPit(Minecraft mc, boolean back) {
 		Track t = RaceSession.INSTANCE.track;
 		PitLane l = PitLane.of(t);
 		if (t == null || l == null || mc.player == null || RaceSession.boatOf(mc.player) == null) {
 			LapRaceClient.LOG.warn("[pittest] no track / lane / boat");
 			return;
 		}
-		handBack = true;
+		handBack = back;
 		enabled = true;
 		reset();
 		enterPit(t, l, false);
@@ -573,8 +721,9 @@ public final class Cruise {
 	}
 
 	private static List<double[]> pointsOf(Track t) {
-		if (t != track) {
+		if (t != track || ptsEpoch != Track.heightEpoch) {
 			track = t;
+			ptsEpoch = Track.heightEpoch;
 			pts = new ArrayList<>(t.size());
 			for (int i = 0; i < t.size(); i++) {
 				double v = t.v[i] > 0 ? t.v[i] : LIMIT_BPS; // recorded tracks have no speeds: the cap everywhere
@@ -620,7 +769,8 @@ public final class Cruise {
 		}
 		double[] nAt = normal(base, at);
 		double over = 0;
-		for (double o = RaceStart.SIDE; o >= 0.99; o -= 0.5) {
+		double box = RaceStart.boxLane();
+		for (double o = RaceStart.SIDE; Double.isNaN(box) && o >= 0.99; o -= 0.5) {
 			double ex = base.get(at)[0] + nAt[0] * side * (o + 1.0), ez = base.get(at)[2] + nAt[1] * side * (o + 1.0);
 			boolean ok = false;
 			for (int dy = 1; dy >= -2 && !ok; dy--) {
@@ -632,6 +782,9 @@ public final class Cruise {
 				over = o;
 				break;
 			}
+		}
+		if (!Double.isNaN(box)) {
+			over = Math.abs(box); // (a painted box: its middle)
 		}
 		if (System.getenv("LAPRACE_GRIDIDX") != null) {
 			StringBuilder sb = new StringBuilder();
@@ -659,15 +812,34 @@ public final class Cruise {
 		double[] c0 = base.get(at), c1 = base.get((at + 1) % n);
 		double dl = Math.max(1e-6, Math.hypot(c1[0] - c0[0], c1[2] - c0[2]));
 		gridAim = new double[] {c0[0] + nAt[0] * side * over, c0[2] + nAt[1] * side * over, (c1[0] - c0[0]) / dl, (c1[2] - c0[2]) / dl};
+		gridOver = over;
 		gridPts = out;
-		gridKeyTrack = t;
+		// (no ice found beside the spot: maybe its chunks are not loaded yet - looked at again next tick)
+		gridKeyTrack = over > 0 ? t : null;
 		gridKeySide = side;
 		gridKeyS = slot;
-		LapRaceClient.LOG.info("grid spot at s={} side {}: {} blocks over (centre {} {}, line y {}, under it {})", slot, side, over,
+		if (over > 0) LapRaceClient.LOG.info("grid spot at s={} side {}: {} blocks over (centre {} {}, line y {}, under it {})", slot, side, over,
 				String.format(java.util.Locale.ROOT, "%.1f", base.get(at)[0]), String.format(java.util.Locale.ROOT, "%.1f", base.get(at)[2]), base.get(at)[1],
 				level.getBlockState(BlockPos.containing(base.get(at)[0], base.get(at)[1] - 0.5, base.get(at)[2])));
 		return out;
 	}
+
+	/**
+	 * The grid spot's lane: how far off the centre line (signed, + to the left of the way) a car on the spot stands,
+	 * worked out as the autopilot drives to it (less than {@link RaceStart#SIDE} where the ice is narrower).
+	 */
+	static double gridLane(Minecraft mc) {
+		Track t = RaceSession.INSTANCE.track;
+		if (t == null || mc.level == null || RaceStart.gridSide() == 0) {
+			return 0;
+		}
+		gridLine(t, pointsOf(t), mc.level);
+		return gridKeySide * gridOver;
+	}
+
+	private static double gridOver;
+	/** On the grid spot, shuffling over sideways: +1 on, -1 back, 0 not. */
+	private static int shuffle;
 
 	/** The unit normal (to the left of the way the line goes) at a line point: x, z. */
 	private static double[] normal(List<double[]> line, int i) {
@@ -684,7 +856,9 @@ public final class Cruise {
 		Minecraft mc = Minecraft.getInstance();
 		Track t = RaceSession.INSTANCE.track;
 		if (boat != null && t != null && mc.level != null) {
+			long pt0 = System.nanoTime();
 			pitTrigger(mc, boat, t);
+			dev.laprace.Perf.add("ap pitTrigger", System.nanoTime() - pt0);
 		}
 		if (!enabled) {
 			Analog.active = false;
@@ -700,7 +874,7 @@ public final class Cruise {
 		}
 		// any steering or brake key from the driver takes over - but not in the pits: there the car is the
 		// autopilot's until it is back on the track (no keys, no getting out)
-		boolean locked = mode == Mode.PIT_IN || mode == Mode.PIT_STOP || mode == Mode.PIT_OUT || (mode == Mode.TRACK && RaceStart.active());
+		boolean locked = mode == Mode.PIT_IN || mode == Mode.PIT_STOP || mode == Mode.PIT_OUT || (mode == Mode.TRACK && RaceStart.active()) || toBoxLocked;
 		if (!locked && (original.left() || original.right() || original.backward())) {
 			disable(p, Component.translatable("laprace.msg.cruise_override"));
 			return original;
@@ -723,8 +897,10 @@ public final class Cruise {
 		FLOOR.anySurface = inPit && (idx < 0 || lane.limited(idx - lane.pre));
 		float f = FLOOR.friction(pos.x, pos.z);
 
+		long nt0 = System.nanoTime();
 		idx = nearest(line, pos, idx, speedBps > 1 ? vel.x : -Math.sin(Math.toRadians(yaw)),
 				speedBps > 1 ? vel.z : Math.cos(Math.toRadians(yaw)));
+		dev.laprace.Perf.add("ap nearest", System.nanoTime() - nt0);
 		double[] here = line.get(idx);
 		double off = Math.hypot(here[0] - pos.x, here[2] - pos.z);
 
@@ -750,16 +926,37 @@ public final class Cruise {
 		if (inPit) {
 			pitClock++;
 		}
+		// on its way in but standing against something, or off the lane: the car back to the driver
+		stuckTicks = mode == Mode.PIT_IN && !backingUp && speedBps < 1.0 && idx < lane.stopIdx - DOCK_FROM ? stuckTicks + 1 : 0;
+		if (mode == Mode.PIT_IN && !toBoxLocked && !backingUp && (stuckTicks > 60 || off > 8 && idx < lane.stopIdx - DOCK_FROM)) {
+			LapRaceClient.LOG.info("pit lane: stuck or off the lane ({} ticks still, {} off): the car back to the driver", stuckTicks,
+					String.format(java.util.Locale.ROOT, "%.1f", off));
+			stuckTicks = 0;
+			disable(p, Component.translatable("laprace.msg.pit_gave_up"));
+			return original;
+		}
 		double dStop = lane != null ? Math.hypot(lane.stopX - pos.x, lane.stopZ - pos.z) : 1e9;
 		if (mode == Mode.PIT_IN && idx >= lane.stopIdx - DOCK_FROM) {
 			dockTicks++;
 		}
+		// beside the spot by at most SIDE_OK: the boat's corner still over the pad (half a block plus 0.69), so the
+		// stop counts (RaceSession.pitCheck); any further and it backs up and comes in again
 		if (mode == Mode.PIT_IN && idx >= lane.stopIdx - 8 && !backingUp
-				&& ((Math.abs(dockSide) < 1.25 && Math.abs(dockAlong) < 0.8 && speedBps < 1.5) || (dockTicks > 600 && dStop < 2))) {
+				&& ((Math.abs(dockSide) < SIDE_OK && Math.abs(dockAlong) < 0.8 && speedBps < 1.5) || (dockTicks > 600 && dStop < 2))) {
 			mode = Mode.PIT_STOP;
 			double empty = 1 - Math.clamp(dev.laprace.Engine.fuel / dev.laprace.Engine.MAX_FUEL, 0, 1);
 			// the automatic stop is a little slower than the autopilot could do it: it stands the handicap longer
 			stopLeft = (int) Math.round((LapConfig.INSTANCE.pitStopSeconds + empty * 6 + PitLane.HANDICAP_S) * 20);
+			// a server race with the team's box: the crew do the stop, the server says when we go
+			dev.laprace.ServerRace sr = dev.laprace.ServerRace.current();
+			crewStop = !parkAfterPit && sr != null && sr.mine() && "running".equals(sr.status) && !sr.quali && dev.laprace.ServerRace.teamBox(t.name) > 0;
+			if (crewStop) {
+				dev.laprace.net.PitStop.forget();
+				crewStopAt = System.currentTimeMillis();
+				leaveTold = false;
+				dev.laprace.net.PitStop.stop(dev.laprace.Engine.fuel * 100.0 / dev.laprace.Engine.MAX_FUEL);
+				stopLeft = 20 * 120;
+			}
 		}
 		if (mode == Mode.PIT_STOP || mode == Mode.STOPPING) {
 			double fwd = (vel.x * -Math.sin(Math.toRadians(yaw)) + vel.z * Math.cos(Math.toRadians(yaw))) * 20;
@@ -772,6 +969,9 @@ public final class Cruise {
 				double along = (lane.stopX - pos.x) * hx + (lane.stopZ - pos.z) * hz;
 				hold = Math.clamp(-turn * f, -1, 1);
 				thrust = fwd > 0.3 ? -0.005 : fwd < -0.3 ? 0.006 : along > 0.6 && Math.abs(fwd) < 0.3 ? 0.006 : 0.0;
+				if (crewStop) {
+					crewWait(p, original);
+				}
 			}
 			Analog.steer = (float) hold;
 			Analog.accel = (float) thrust;
@@ -785,6 +985,10 @@ public final class Cruise {
 				}
 			} else if (--stopLeft <= 0) {
 				if (parkAfterPit) {
+					if (toBoxLocked) {
+						dev.laprace.ExecutionCam.parked = true; // (the black flag: parked in the box - the camera on the room)
+						dev.laprace.ExecutionCam.parkY = p.getY(); // (held there until the floor opens)
+					}
 					disable(p, Component.translatable("laprace.msg.cooldown_done"));
 				} else {
 					mode = Mode.PIT_OUT;
@@ -793,7 +997,7 @@ public final class Cruise {
 			}
 			return new Input(false, thrust < 0, false, false, false, false, false);
 		}
-		if (mode == Mode.PIT_OUT && idx >= lane.pre + lane.exitAt()) {
+		if (mode == Mode.PIT_OUT && idx >= lane.pre + lane.exitAt() && (handBack || backOnTrack(t, p))) {
 			LapRaceClient.LOG.info("pit stop on {}: {} s from taking the car to the end of the lane", t.name,
 					String.format(java.util.Locale.ROOT, "%.2f", pitClock / 20.0));
 			// past the snow line, back on the track: hand back to the driver at once, or carry on round
@@ -821,14 +1025,61 @@ public final class Cruise {
 		}
 		// outside the red lines the pit road is driven as fast as it goes (the lane's speeds hold it back)
 		double cap = limited ? Math.min(CAP, pitBps()) : inPit ? PitLane.FAST_BPS : CAP;
+		if (dev.laprace.ServerRace.redForMe()) {
+			cap = Math.min(cap, PitLimiter.RED_KMH / 3.6); // (the red flag: slowly, the autopilot too)
+		}
 		if (mode == Mode.TRACK && RaceStart.active()) {
 			// the race's start: up to the grid spot, or in the rolling start's line; standing on the spot it holds
 			if (RaceStart.hold()) {
 				double hx = -Math.sin(Math.toRadians(yaw)), hz = Math.cos(Math.toRadians(yaw));
 				double fwd = (vel.x * hx + vel.z * hz) * 20;
-				double th = fwd > 0.3 ? -0.005 : fwd < -0.3 ? 0.006 : 0.0;
+				// still, and the nose kept on the mark: a nudge on (W) if it stands short of it, back (S) if over it
+				double nose = RaceStart.noseToMark();
+				double th = fwd > 0.3 ? -0.005 : fwd < -0.3 ? 0.006
+						: nose > 0.25 && fwd < 0.15 ? 0.006 : nose < -0.25 && fwd > -0.15 ? -0.005 : 0.0;
+				double want = gridAim != null ? Planner.yawOf(gridAim[2], gridAim[3]) : yaw;
+				double e = RaceStart.laneOff();
+				if (RaceStart.parked()) {
+					// on the spot: stood still, nothing more (it lets go of the spot only if pushed off it)
+					shuffle = 0;
+					e = 0;
+				}
+				double gnx = gridAim != null ? gridAim[3] : 0, gnz = gridAim != null ? -gridAim[2] : 0;
+				// where it will be sideways in a moment: on ice a boat keeps sliding (shuffled over and stopped where the
+				// row was, it slid on a block past it, and back again, round and round)
+				double vlat = (vel.x * gnx + vel.z * gnz) * 20;
+				double ep = e + vlat * 0.9;
+				if (gridAim != null && (Math.abs(ep) > 0.6 || shuffle != 0 && (Math.abs(ep) > 0.2 || Math.abs(vlat) > 0.15))) {
+					// off its row sideways: shuffled over as in parking - back with the bow turned away from the row,
+					// on with it turned towards it (a boat only goes where it is pushed, along its bow), a little each way
+					double sg = Math.signum(ep), k = Math.clamp(Math.abs(ep), 0.2, 0.5);
+					double nx = gnx, nz = gnz;
+					if (shuffle == 0) {
+						shuffle = nose > 0.6 ? 1 : -1;
+					} else if (shuffle < 0 && nose > 1.6) {
+						shuffle = 1;
+					} else if (shuffle > 0 && nose < -0.4) {
+						shuffle = -1;
+					}
+					double bx = gridAim[2] - nx * sg * k * shuffle, bz = gridAim[3] - nz * sg * k * shuffle;
+					want = Planner.yawOf(bx, bz);
+					boolean aligned = Math.abs(Mth.wrapDegrees(want - yaw)) < 6;
+					th = !aligned ? (fwd > 0.3 ? -0.005 : fwd < -0.3 ? 0.006 : 0.0)
+							: shuffle > 0 ? (fwd < 0.9 ? 0.006 : 0.0) : (fwd > -0.9 ? -0.005 : 0.0);
+				} else {
+					shuffle = 0;
+				}
+				if (RaceStart.parked() || RaceStart.inBox()) {
+					// in its box: the parking brake - on ice a boat never stops by itself (it slid on sideways at a tenth of
+					// a block a second, out of its box, and was put back again and again); held still until the lights
+					th = 0.0;
+					shuffle = 0;
+					want = yaw;
+					Vec3 dm = boat.getDeltaMovement();
+					boat.setDeltaMovement(RaceStart.parked() ? 0 : dm.x * 0.8, dm.y, RaceStart.parked() ? 0 : dm.z * 0.8);
+				}
 				Analog.steer = (float) (gridAim != null && RaceStart.gridSide() != 0
-						? Planner.turnControl(Planner.yawOf(gridAim[2], gridAim[3]), yaw, turn, f) : Math.clamp(-turn * f, -1, 1));
+						? Planner.turnControl(want, yaw, turn, f) : Math.clamp(-turn * f, -1, 1));
 				Analog.accel = (float) th;
 				Analog.active = true;
 				throttle = 0;
@@ -838,17 +1089,24 @@ public final class Cruise {
 			}
 			cap = Math.min(cap, RaceStart.cap(f));
 		}
-		if (mode == Mode.PIT_IN && idx < lane.stopIdx - PLAN_FROM) {
+		if (mode == Mode.PIT_IN && idx < lane.planFrom) {
 			// fast down the lane, but never faster than it can still come down to the last stretch's speed by its start
 			// (a near box, the first ones: else it arrives too fast, slides over to the lane's edge and brakes on it)
-			cap = Math.min(cap, allowedSpeed(Math.max(0, lane.stopIdx - PLAN_FROM - idx - 12), f, PLAN_BPS));
+			cap = Math.min(cap, allowedSpeed(Math.max(0, lane.planFrom - idx - 12), f, planBps(lane)));
+			if (lane.planFrom > lane.stopIdx - PLAN_FROM) {
+				// a box right after the lane's bend: the bend itself slow, on the boxes' side (fast, it slid out wide
+				// and had to crawl across the lane to the box)
+				cap = Math.min(cap, allowedSpeed(Math.max(0, lane.planFrom - idx - BEND_LEAD), f, BEND_BPS));
+			}
 		}
 		Planner.W_CHANGE = LapConfig.INSTANCE.cruiseSteeringCalm;
 		// on the last stretch into the box the box planning decides everything: the general planner is not needed
-		boolean docking = mode == Mode.PIT_IN && !backingUp && idx >= lane.stopIdx - PLAN_FROM;
+		boolean docking = mode == Mode.PIT_IN && !backingUp && idx >= lane.planFrom;
 		double steer = 0, thrust = 0;
 		if (!docking) {
+			long pl0 = System.nanoTime();
 			PLANNER.plan(line, idx, pos.x, pos.z, vel.x, vel.z, yaw, turn, FLOOR, cap);
+			dev.laprace.Perf.add("ap planner", System.nanoTime() - pl0);
 			steer = PLANNER.steer;
 			thrust = PLANNER.thrust;
 		}
@@ -862,9 +1120,15 @@ public final class Cruise {
 				// the lane, not across it) while it eases over
 				// far: over to the spot's lane on the throttle (on ice the boat goes where it is pushed, so no backing
 				// up while the bow points across); near: along the lane, braking along it
-				double want = Planner.yawOf(gridAim[2], gridAim[3]);
-				steer = Planner.turnControl(want, yaw, turn, f);
+				// along the lane, bent a little back towards it if the boat has drifted off it sideways (on ice it slides
+				// out wide of its line: without this it parked ~1.5 blocks wider than its spot)
+				double nx = gridAim[3], nz = -gridAim[2];
+				double drift = -(ax * nx + az * nz); // + : off to the normal's side of the lane
 				thrust = speedBps > cap + 0.3 ? -0.005 : speedBps < cap - 0.6 ? Planner.THRUST_MAX * 0.6 : 0;
+				// (braking pushes the boat backwards along its bow: then the bow is bent the other way)
+				double c = along > 1.5 && thrust != 0 ? Math.clamp(drift * 0.3, -0.35, 0.35) * (thrust < 0 ? -1 : 1) : 0;
+				double want = Planner.yawOf(gridAim[2] - nx * c, gridAim[3] - nz * c);
+				steer = Planner.turnControl(want, yaw, turn, f);
 				if (System.getenv("LAPRACE_GRIDIDX") != null && mc.player.tickCount % 5 == 0) {
 					LapRaceClient.LOG.info("grid aim: pos {} {} along {} want {} yaw {} steer {} v {}", String.format("%.1f", pos.x), String.format("%.1f", pos.z),
 							String.format("%.1f", along), String.format("%.0f", want), String.format("%.0f", yaw), String.format("%.2f", steer), String.format("%.1f", speedBps));
@@ -883,7 +1147,7 @@ public final class Cruise {
 			double hx = -Math.sin(Math.toRadians(yaw)), hz = Math.cos(Math.toRadians(yaw));
 			double fwd = (vel.x * hx + vel.z * hz) * 20;
 			double lineYaw = Planner.yawOf(lane.stopDx, lane.stopDz);
-			if (along < 1.5 && Math.abs(side) > 1.25 && speedBps < 0.8) {
+			if (along < 1.5 && Math.abs(side) > SIDE_OK && speedBps < 0.8) {
 				backingUp = true; // beside the spot: back along the line and come in again
 			}
 			if (backingUp && (along > 5 || Math.abs(side) < 0.3)) {
@@ -901,8 +1165,8 @@ public final class Cruise {
 				thrust = fwd > vd + 0.2 ? -0.005 : 0.0;
 			} else {
 				// straight in the lane down to the move-over speed, over into the box's line at it, then onto the spot
-				if (idx < lane.stopIdx - PLAN_FROM) {
-					vd = Math.min(cap, allowedSpeed(lane.stopIdx - PLAN_FROM - idx, f, PLAN_BPS));
+				if (idx < lane.planFrom) {
+					vd = Math.min(cap, allowedSpeed(lane.planFrom - idx, f, planBps(lane)));
 				} else if (idx < lane.shiftFrom) {
 					vd = Math.min(cap, allowedSpeed(lane.shiftFrom - idx, f, SHIFT_BPS));
 				} else if (idx < lane.lineFrom) {
@@ -976,7 +1240,7 @@ public final class Cruise {
 			}
 			// the last stretch (turning in and onto the spot): plan it - try bow angles and throttles, simulate the
 			// boat 2 s ahead on the real floor, keep what ends standing on the spot, nose roughly forward
-			if (!backingUp && idx >= lane.stopIdx - PLAN_FROM) {
+			if (!backingUp && idx >= lane.planFrom) {
 				long t0 = System.nanoTime();
 				// planned every other tick (a tenth of a second); in between its steering and throttle are held
 				double[] u = lastDock != null && (dockTicks & 1) == 1 ? lastDock : dockPlan(pos.x, pos.z, vel.x, vel.z, yaw, turn, lane);
@@ -989,7 +1253,7 @@ public final class Cruise {
 				thrust = u[1];
 				// the last few blocks: the bow held along the box's line, whatever the plan's steering (it would
 				// trade the nose for the last bit of position and stop it turned 15-30 degrees off)
-				if (along < 4 && Math.abs(side) < 1.5) {
+				if (along < 5 && Math.abs(side) < 2.0) {
 					// a little onto the box's line (aimed 4 blocks past the spot, at most 10 degrees off), less and less
 					// towards the spot itself, where the bow stands straight along the line
 					double tx = lane.stopX + lane.stopDx * 4 - pos.x, tz = lane.stopZ + lane.stopDz * 4 - pos.z;
@@ -1012,7 +1276,9 @@ public final class Cruise {
 		recovering = false;
 		if (offIceTicks >= OFF_ICE_TICKS && off > RECOVER_MIN_OFF) {
 			if (iceTarget == null || iceRefresh-- <= 0) {
+				long ic0 = System.nanoTime();
 				iceTarget = findNearestIce(mc.level, pos, ICE_SEARCH_RADIUS);
+				dev.laprace.Perf.add("ap findIce", System.nanoTime() - ic0);
 				iceRefresh = 10;
 			}
 			if (iceTarget != null) {

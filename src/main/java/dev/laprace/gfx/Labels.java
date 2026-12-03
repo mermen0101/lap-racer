@@ -48,6 +48,11 @@ public final class Labels {
 	private Labels() {
 	}
 
+	/** At the game's start: the fonts and Java2D ready before the first HUD frame (see AwtFonts.warmUp). */
+	public static void warmUp() {
+		AwtFonts.warmUp(UI, BOLD, DIGITS);
+	}
+
 	private static Item get(String text, String font, double cap, double stretch, double outline, double k) {
 		return get(text, font, cap, stretch, outline, k, 0);
 	}
@@ -59,6 +64,7 @@ public final class Labels {
 		if (e != null) {
 			return e;
 		}
+		long t0 = System.nanoTime();
 		Font base = AwtFonts.get(font, 100f);
 		FontRenderContext frc = new FontRenderContext(null, true, true);
 		double capRatio = base.createGlyphVector(frc, "H").getVisualBounds().getHeight() / 100.0;
@@ -98,6 +104,7 @@ public final class Labels {
 		b.ensure(key, () -> c);
 		e = new Item(b, adv.getWidth() / k, pad, pad + over);
 		CACHE.put(key, e);
+		dev.laprace.Perf.add("label bake", System.nanoTime() - t0);
 		return e;
 	}
 

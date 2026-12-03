@@ -49,14 +49,23 @@ public final class RacingLine {
 	}
 
 	public static void render(LevelRenderContext ctx) {
+		long t0 = System.nanoTime();
 		try {
 			draw(ctx);
+			dev.laprace.Perf.add("racing line", System.nanoTime() - t0);
 		} catch (RuntimeException e) {
 			LapRaceClient.LOG.warn("racing line: {}", e.toString());
 		}
 	}
 
+	private static int linesEpoch;
+
 	private static Line lineFor(Track t) {
+		if (linesEpoch != Track.heightEpoch) {
+			linesEpoch = Track.heightEpoch; // the track moved up or down: its heights again
+			LINES.clear();
+			lineOf = null;
+		}
 		if (!t.name.equals(lineOf)) {
 			lineOf = t.name;
 			hint = -1;

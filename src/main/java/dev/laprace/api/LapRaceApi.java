@@ -88,6 +88,23 @@ public final class LapRaceApi {
 		return Backend.jamLevel();
 	}
 
+	/**
+	 * Kill-a-car: whom the server sends us after now (a driver with too many penalty points): maps with uuid, name
+	 * (String), laps (Integer: of the hunt), left (Integer: laps left of it). Empty: no hunt.
+	 */
+	public static List<Map<String, Object>> huntTargets() {
+		List<Map<String, Object>> out = new ArrayList<>();
+		for (dev.laprace.net.Hunt.Target t : dev.laprace.net.Hunt.targets()) {
+			Map<String, Object> m = new HashMap<>();
+			m.put("uuid", t.uuid());
+			m.put("name", t.name());
+			m.put("laps", t.laps());
+			m.put("left", t.left());
+			out.add(m);
+		}
+		return out;
+	}
+
 	/** Not the player driving the car now (another mod's autopilot): this lap does not count. Call every tick it drives. */
 	public static void assisted() {
 		RaceSession.INSTANCE.assistedLap = true;

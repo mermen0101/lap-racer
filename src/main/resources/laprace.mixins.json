@@ -16,7 +16,14 @@
     "PlayerModelMixin",
     "FirstPersonHandsMixin",
     "CameraMixin",
-    "ScissorProbeMixin"
+    "ScissorProbeMixin",
+    "GuiScissorGuardMixin",
+    "XaeroLevelIdMixin",
+    "AwardStatsMixin",
+    "HuntGlowMixin",
+    "ClientPacketListenerMixin",
+    "ReplayHideMixin",
+    "ClientLanguageMixin"
   ],
   "injectors": {
     "defaultRequire": 0

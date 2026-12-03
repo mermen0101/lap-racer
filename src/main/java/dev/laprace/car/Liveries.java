@@ -116,6 +116,11 @@ public final class Liveries {
 		return builtIn(id);
 	}
 
+	/** A car nobody has driven (or nobody we know): the plain livery, never ours. */
+	public static Identifier[] plain() {
+		return builtIn("default");
+	}
+
 	private static Identifier[] builtIn(String id) {
 		if (!id.equals("redbull") && !id.equals("reno")) {
 			id = "default";

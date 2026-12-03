@@ -166,5 +166,21 @@
         "stream": false
       }
     ]
+  },
+  "dash.glitch_loop": {
+    "sounds": [
+      {
+        "name": "laprace:dash/glitch_loop",
+        "stream": false
+      }
+    ]
+  },
+  "engine.synth": {
+    "sounds": [
+      {
+        "name": "fabric-sound-api-v1:empty",
+        "stream": true
+      }
+    ]
   }
 }

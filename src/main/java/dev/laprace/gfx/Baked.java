@@ -42,6 +42,7 @@ public final class Baked {
 		if (tex != null && Objects.equals(key, this.key)) {
 			return this;
 		}
+		long t0 = System.nanoTime();
 		Canvas c = painter.get();
 		Minecraft mc = Minecraft.getInstance();
 		if (tex != null) {
@@ -52,6 +53,7 @@ public final class Baked {
 		w = c.w;
 		h = c.h;
 		this.key = key;
+		dev.laprace.Perf.texture(id.getPath(), System.nanoTime() - t0);
 		return this;
 	}
 

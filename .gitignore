@@ -7,6 +7,9 @@ laprace.properties
 # --- server and site: not part of this repository ---
 backend/
 
+# --- the admin build's test features (-Padmin): never in the public repository ---
+admin/
+
 # --- game runs, builds, caches ---
 run/
 build/
@@ -36,6 +39,8 @@ route_check.png
 *.tmp
 *.wav
 *.flac
+# (but the mod's own sound files are part of it: the engines' exhaust responses)
+!src/main/resources/assets/**/*.wav
 backup*/
 *-backup*/
 
@@ -46,3 +51,6 @@ desktop.ini
 
 # third-party jars (taken from Modrinth at build time)
 libs/
+
+# review packages and local release files (never public)
+dist/

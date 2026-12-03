@@ -118,7 +118,15 @@ public final class PitScreen extends Screen {
 		hover = boxAt(mouseX, mouseY);
 		int sel = selected, hov = hover;
 		int pw = (int) Math.round(mw * k), ph = (int) Math.round(mh * k);
-		MAP.ensure(List.of(lane.track, pw, ph, sel, hov), () -> paint(pw, ph, sel, hov));
+		ServerRace sr = ServerRace.current();
+		java.util.Set<Integer> taken = sr != null && sr.me() != null && lane.track.equals(sr.track) ? sr.takenBoxes() : java.util.Set.of();
+		ServerRace.Driver meNow = sr != null && lane.track.equals(sr.track) ? sr.me() : null;
+		if (meNow != null && meNow.box() > 0 && meNow.box() != selected && meNow.box() <= lane.boxes().size()) {
+			selected = meNow.box(); // (the server's word on our box)
+			sel = selected;
+		}
+		int selNow = sel;
+		MAP.ensure(List.of(lane.track, pw, ph, sel, hov, taken.toString()), () -> paint(pw, ph, selNow, hov, taken));
 		Ui.fill(g, mx0 - 4, my0 - 4, mw + 8, mh + 8, 6, 0xFF111316, k);
 		MAP.draw(g, mx0, my0, mw, mh);
 
@@ -128,11 +136,18 @@ public final class PitScreen extends Screen {
 		float lw = (float) Ui.width(line, Labels.BOLD, 4.6, k) + 18;
 		Ui.fill(g, cx + cw - 16 - lw, cy + 18, lw, 16, 8, ACCENT, k);
 		Ui.text(g, line, Labels.BOLD, 4.6, cx + cw - 16 - lw / 2, cy + 23.7f, 0, 0xFFFFFFFF, k);
-		Ui.text(g, Component.translatable("laprace.pits.hint").getString(), Labels.UI, 3.8, width / 2f, my0 + mh + 14, 0, Ui.MUTED, k);
+		ServerRace hr = ServerRace.current();
+		boolean inRace = hr != null && hr.me() != null && lane.track.equals(hr.track);
+		String hintKey = !inRace ? "laprace.pits.hint" : hr.boxIsMine() ? "laprace.pits.hint_race" : hr.me().ownBox() ? "laprace.pits.hint_locked" : "laprace.pits.hint_team";
+		Ui.text(g, Component.translatable(hintKey).getString(), Labels.UI, 3.8, width / 2f, my0 + mh + 14, 0, Ui.MUTED, k);
+		if (!inRace) {
+			Ui.text(g, Component.translatable(Trainer.on() ? "laprace.trainer.hint_off" : "laprace.trainer.hint", selected).getString(), Labels.BOLD, 3.8,
+					width / 2f, my0 + mh + 24, 0, Ui.ACCENT, k);
+		}
 	}
 
 	/** The map: pits from above, the lane, the boxes with their numbers; the chosen one in red. */
-	private Canvas paint(int pw, int ph, int sel, int hov) {
+	private Canvas paint(int pw, int ph, int sel, int hov, java.util.Set<Integer> taken) {
 		PitLane.PitMap m = lane.map();
 		Canvas c = new Canvas(Math.max(1, pw), Math.max(1, ph));
 		double s = pw / (double) m.w();
@@ -160,16 +175,20 @@ public final class PitScreen extends Screen {
 		for (PitLane.Box b : lane.boxes()) {
 			double[] q = m.toMap(b.x(), b.z());
 			double cx = q[0] * s, cy = q[1] * s;
-			boolean isSel = b.number() == sel, isHov = b.number() == hov;
+			boolean isSel = b.number() == sel, isTaken = !isSel && taken.contains(b.number()), isHov = b.number() == hov && !isTaken;
 			// the spot: the black + yellow pair (two blocks along the lane)
 			c.roundRect(cx - 1.1 * s, cy - 0.6 * s, cx + 1.1 * s, cy + 0.6 * s, 0.3 * s,
 					isSel ? ACCENT : 0x00000000, Math.max(1, 0.18 * s), isSel || isHov ? 0xFFFFFFFF : 0xC0FFFFFF);
 			// the number plate, in the garage above the spot
 			double ty = cy - 3.6 * s, half = 1.9 * s;
 			c.roundRect(cx - half, ty - 1.3 * s, cx + half, ty + 1.3 * s, 0.4 * s,
-					isSel ? ACCENT : isHov ? 0xF0F0F0F0 : 0xE0262A31, isSel || isHov ? 0 : Math.max(1, 0.12 * s), 0x80FFFFFF);
+					isSel ? ACCENT : isTaken ? 0xC0101114 : isHov ? 0xF0F0F0F0 : 0xE0262A31, isSel || isHov ? 0 : Math.max(1, 0.12 * s), isTaken ? 0x40FFFFFF : 0x80FFFFFF);
 			double cap = 1.4 * s;
-			c.ttf(Integer.toString(b.number()), Labels.BOLD, cx, ty - cap / 2, cap, isHov && !isSel ? 0xFF15171A : 0xFFFFFFFF, 0);
+			c.ttf(Integer.toString(b.number()), Labels.BOLD, cx, ty - cap / 2, cap, isHov && !isSel ? 0xFF15171A : isTaken ? 0x60FFFFFF : 0xFFFFFFFF, 0);
+			if (isTaken) {
+				// someone else's in this race: crossed out
+				c.line(cx - half * 0.8, ty + 0.9 * s, cx + half * 0.8, ty - 0.9 * s, Math.max(1, 0.15 * s), 0xC0E8302A);
+			}
 		}
 		return c;
 	}
@@ -210,6 +229,20 @@ public final class PitScreen extends Screen {
 	private void choose(int n) {
 		if (n < 1 || n > lane.boxes().size()) {
 			return;
+		}
+		ServerRace r = ServerRace.current();
+		ServerRace.Driver me = r == null || !lane.track.equals(r.track) ? null : r.me();
+		if (me != null && !r.boxIsMine()) {
+			if (me.box() > 0) {
+				Notify.show(minecraft, Component.translatable(me.ownBox() ? "laprace.pits.box_locked" : "laprace.pits.team_box", me.box()));
+				return; // (the judges' box, or ours and the race under way)
+			}
+		} else if (me != null) {
+			if (r.takenBoxes().contains(n)) {
+				Notify.show(minecraft, Component.translatable("laprace.pits.box_taken", n));
+				return;
+			}
+			ServerRace.box(n); // (an amateur race: taken for it on the server, nobody else can have it)
 		}
 		selected = n;
 		LapConfig.INSTANCE.pitBoxes.put(lane.track, n);
@@ -262,6 +295,15 @@ public final class PitScreen extends Screen {
 				case InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER, InputConstants.KEY_SPACE -> {
 					onClose();
 					return true;
+				}
+				case InputConstants.KEY_T -> {
+					// the pit crew's trainer at this box (or off again)
+					ServerRace sr = ServerRace.current();
+					if (sr == null || sr.me() == null) {
+						onClose();
+						Trainer.toggle(minecraft, lane, selected);
+						return true;
+					}
 				}
 				default -> {
 				}

@@ -73,6 +73,8 @@ public final class PitLane {
 	private int exitAt = -1;
 	/** Looked at in the world this session (the saved boxes may be from before the pits were rebuilt). */
 	private boolean fresh;
+	/** The tracks' offset in the world when this lane was read (its points carry it). */
+	private final double dy = Track.worldDy();
 	private PitMap map;
 
 	private static PitLane cached;
@@ -104,7 +106,7 @@ public final class PitLane {
 		if (t == null) {
 			return null;
 		}
-		if (cached != null && cached.track.equals(t.name)) {
+		if (cached != null && cached.track.equals(t.name) && cached.dy == Track.worldDy()) {
 			return cached;
 		}
 		cached = null;
@@ -116,7 +118,8 @@ public final class PitLane {
 			List<double[]> pts = new ArrayList<>();
 			for (var e : o.getAsJsonArray("pts")) {
 				JsonArray a = e.getAsJsonArray();
-				pts.add(new double[] {a.get(0).getAsDouble(), a.get(1).getAsDouble(), a.get(2).getAsDouble()});
+				// heights as in the file, moved to where the tracks lie in this world
+				pts.add(new double[] {a.get(0).getAsDouble(), a.get(1).getAsDouble() + Track.worldDy(), a.get(2).getAsDouble()});
 			}
 			if (pts.size() >= 10) {
 				PitLane l = new PitLane(t.name, pts, o.get("box").getAsInt(), t);
@@ -167,7 +170,7 @@ public final class PitLane {
 		sb.append(",\"pts\":[");
 		for (int i = 0; i < pts.size(); i++) {
 			double[] p = pts.get(i);
-			sb.append(i > 0 ? "," : "").append(String.format(Locale.ROOT, "[%.3f,%.1f,%.3f]", p[0], p[1], p[2]));
+			sb.append(i > 0 ? "," : "").append(String.format(Locale.ROOT, "[%.3f,%.1f,%.3f]", p[0], p[1] - Track.worldDy(), p[2]));
 		}
 		sb.append("]}");
 		Path f = FabricLoader.getInstance().getGameDir().resolve("pitdump").resolve(track + ".json");
@@ -183,6 +186,26 @@ public final class PitLane {
 		}
 		double[] q = l.pts.get(l.nearest(x, z));
 		return Math.hypot(q[0] - x, q[2] - z) < dist;
+	}
+
+	private double[] cum;
+
+	/**
+	 * Where along the track (its s) a car at x, z on the pit lane is: from the lane's entry to its exit in proportion
+	 * to the way along the lane. For where the lane runs far from the track (route2's long way out of pit 1 passes
+	 * another piece of the track, nearer than its own): the track's own projection would jump there.
+	 */
+	public double trackS(double x, double z, double length) {
+		if (cum == null) {
+			double[] c = new double[pts.size()];
+			for (int i = 1; i < c.length; i++) {
+				c[i] = c[i - 1] + Math.hypot(pts.get(i)[0] - pts.get(i - 1)[0], pts.get(i)[2] - pts.get(i - 1)[2]);
+			}
+			cum = c;
+		}
+		double frac = cum[cum.length - 1] <= 0 ? 0 : cum[nearest(x, z)] / cum[cum.length - 1];
+		double span = Math.floorMod(Math.round((exitS - entryS) * 1000), Math.round(length * 1000)) / 1000.0;
+		return Math.floorMod(Math.round((entryS + span * frac) * 1000), Math.round(length * 1000)) / 1000.0;
 	}
 
 	/** Nearest lane point to x, z. */
@@ -530,7 +553,9 @@ public final class PitLane {
 		if (bs.isEmpty()) {
 			return null;
 		}
-		Integer n = LapConfig.INSTANCE.pitBoxes.get(track);
+		// in a server race: the team's box (the judges set it), whatever we chose ourselves
+		int tb = ServerRace.teamBox(track);
+		Integer n = tb > 0 ? Integer.valueOf(tb) : LapConfig.INSTANCE.pitBoxes.get(track);
 		if (n != null && n >= 1 && n <= bs.size()) {
 			return bs.get(n - 1);
 		}
@@ -567,6 +592,18 @@ public final class PitLane {
 	public double stopX, stopZ;
 	/** Path indices where the move over into the box's line starts, and where the straight onto the spot starts. */
 	public int shiftFrom, lineFrom;
+	/** How far before the spot (path points) the zone of the box before ends: the car may leave the lane's line there. */
+	public int freeIn = 40;
+	/** The side (as Cruise measures it from the box's line) of the lane's line at the spot. */
+	public double laneSide;
+	/** A box's marked zone: this far along the lane either side of its spot (blocks; zones 10 long, 4 free between). */
+	static final int ZONE_HALF = 5;
+	/** How much further from the boxes than the recorded line a car runs past others' zones (blocks). */
+	public static final double CLEAR = 0.7;
+	/** Path index from which the box's own planning drives (straight lane to the box only). */
+	public int planFrom;
+	/** Points before the spot the box planning starts at most. */
+	public static final int PLAN_FROM = 40;
 	/** Direction of the box's line (the way the car drives along it), unit. */
 	public double stopDx, stopDz = 1;
 
@@ -597,19 +634,30 @@ public final class PitLane {
 			double[] q = pts.get(j);
 			lat = (b.x - q[0]) * bnx + (b.z - q[2]) * bnz;
 		}
-		// over into the box's line well before it (and back out after): a gentle shift, then straight at the spot
-		// the move into the box's line happens between the box before and this one (and out between this one and the
-		// next): not over a neighbour's spot
-		int gap = 30;
+		// over into the box's line (and back out after) only where no other box is: each box's marked zone runs
+		// ZONE_HALF along the lane either side of its spot, with a free gap between neighbours. Alongside another
+		// box's zone the car stays on the lane's line (on it, that box's crew and car are not in the way)
+		int gapIn = 40, gapOut = 40;
 		for (Box o : boxes()) {
 			if (b != null && o != b) {
-				gap = Math.min(gap, Math.abs(o.at - j));
+				if (o.at < j) {
+					gapIn = Math.min(gapIn, j - o.at);
+				} else {
+					gapOut = Math.min(gapOut, o.at - j);
+				}
 			}
 		}
-		// in: over into the box's line between the box before and the last 8 blocks, which are straight along the
-		// line (lined up, it brakes straight onto the spot); out: 3 blocks straight, then back before the next box
-		int flatIn = 8, flatOut = 3;
-		int rampIn = Math.clamp(gap - 1 - flatIn, 4, 12), rampOut = Math.clamp(gap - 1 - flatOut, 4, 12);
+		freeIn = gapIn - ZONE_HALF;
+		int firstBoxAt = -1, lastBoxAt = -1;
+		for (Box o : boxes()) {
+			firstBoxAt = firstBoxAt < 0 ? o.at : Math.min(firstBoxAt, o.at);
+			lastBoxAt = Math.max(lastBoxAt, o.at);
+		}
+		int freeOut = gapOut - ZONE_HALF;
+		// in: straight along the box's line for the last flatIn, moved over before that within the free stretch;
+		// out: flatOut straight, then back to the lane before the next box's zone
+		int flatIn = Math.clamp(freeIn - 5, 2, 8), flatOut = Math.clamp(freeOut - 7, 2, 3);
+		int rampIn = Math.clamp(freeIn - flatIn, 3, 12), rampOut = Math.clamp(freeOut - flatOut, 3, 12);
 		for (int i = 0; i < pts.size(); i++) {
 			double[] q = pts.get(i);
 			double w = 0;
@@ -621,7 +669,17 @@ public final class PitLane {
 				w = s * s * (3 - 2 * s);
 			}
 			double[] nrm = normal(i);
-			double x = q[0] + nrm[0] * lat * w, z = q[2] + nrm[1] * lat * w;
+			// along the boxes the lane's line itself keeps the boat's side off their zones (the recorded line runs at
+			// their edge): CLEAR further from them, faded in and out past the first and last box
+			double clear = 0;
+			if (b != null && firstBoxAt >= 0) {
+				int before = firstBoxAt - ZONE_HALF - 2 - i, after = i - (lastBoxAt + ZONE_HALF + 2);
+				int outside = Math.max(before, after);
+				double k = outside <= 0 ? 1 : outside >= 8 ? 0 : 1 - outside / 8.0;
+				clear = -Math.signum(lat) * CLEAR * k * k * (3 - 2 * k);
+			}
+			double off = clear * (1 - w) + lat * w;
+			double x = q[0] + nrm[0] * off, z = q[2] + nrm[1] * off;
 			if (i == j && b != null) {
 				x = b.x;
 				z = b.z;
@@ -642,6 +700,21 @@ public final class PitLane {
 		stopDz = (a1[2] - a0[2]) / dl;
 		stopX = out.get(stopIdx)[0];
 		stopZ = out.get(stopIdx)[2];
+		double[] onLane = pts.get(j);
+		laneSide = (stopX - onLane[0]) * stopDz - (stopZ - onLane[2]) * stopDx;
+		// where the box's own planning may take over: PLAN_FROM before the spot, but not while the lane still bends
+		// (boxes 1-2 of a pit right after the lane's bend: planned from inside the bend it came out wide and fast, then
+		// crawled across the lane sideways to the box) - from the first point on the straight that leads to the box
+		planFrom = Math.max(pre, stopIdx - PLAN_FROM);
+		for (int i = planFrom; i < shiftFrom; i++) {
+			int k = i - pre;
+			double[] c0 = pts.get(Math.max(0, k - 2)), c1 = pts.get(Math.min(pts.size() - 1, k + 2));
+			double cl = Math.max(1e-6, Math.hypot(c1[0] - c0[0], c1[2] - c0[2]));
+			if (((c1[0] - c0[0]) * stopDx + (c1[2] - c0[2]) * stopDz) / cl > Math.cos(Math.toRadians(6))) {
+				break;
+			}
+			planFrom = i + 1;
+		}
 
 		int ex = t.project(pts.get(pts.size() - 1)[0], pts.get(pts.size() - 1)[2], -1, p).idx;
 		for (int k = 1; k <= 100; k++) {

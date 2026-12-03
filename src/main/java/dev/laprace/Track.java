@@ -40,6 +40,48 @@ public final class Track {
 	public final double length;
 	public final double minX, maxX, minZ, maxZ;
 
+	/** How far the tracks lie above their files' heights in this world (learned by {@link TrackHeight}). */
+	private static volatile double worldDy;
+	/** Bumped each time the tracks move up or down: caches that copied heights compare it. */
+	public static volatile int heightEpoch;
+	/** The offset this track's {@link #y} has had added. */
+	private double appliedDy;
+
+	public static double worldDy() {
+		return worldDy;
+	}
+
+	/** Moves every track to this world's height (the given ones and any made later). */
+	static synchronized void setWorldDy(double dy, List<Track> tracks) {
+		worldDy = dy;
+		if (tracks != null) {
+			for (Track t : tracks) {
+				t.syncHeight();
+			}
+		}
+		Track cur = RaceSession.INSTANCE.track;
+		if (cur != null) {
+			cur.syncHeight();
+		}
+		heightEpoch++;
+	}
+
+	/** Puts this track at the world's height (if it is not yet). */
+	public void syncHeight() {
+		double d = worldDy - appliedDy;
+		if (d != 0) {
+			for (int i = 0; i < y.length; i++) {
+				y[i] += d;
+			}
+			appliedDy = worldDy;
+		}
+	}
+
+	/** Point i's height as in the file (without this world's offset). */
+	public double fileY(int i) {
+		return y[i] - appliedDy;
+	}
+
 	public Track(String name, List<double[]> pts) {
 		this.name = name;
 		pts = closeLoop(pts);
@@ -53,7 +95,7 @@ public final class Track {
 		for (int i = 0; i < n; i++) {
 			double[] p = pts.get(i);
 			x[i] = p[0];
-			y[i] = p[1];
+			y[i] = p[1] + worldDy;
 			z[i] = p[2];
 			v[i] = p.length > 3 ? p[3] : 0;
 			if (i > 0) {
@@ -70,6 +112,7 @@ public final class Track {
 		maxX = mxx;
 		minZ = mnz;
 		maxZ = mxz;
+		appliedDy = worldDy;
 	}
 
 	/**
@@ -314,7 +357,8 @@ public final class Track {
 			if (i > 0) {
 				sb.append(',');
 			}
-			sb.append(String.format(java.util.Locale.ROOT, "[%.3f,%.1f,%.3f,0]", p[0], p[1], p[2]));
+			// heights as on the map the files are made for (without this world's offset)
+			sb.append(String.format(java.util.Locale.ROOT, "[%.3f,%.1f,%.3f,0]", p[0], p[1] - worldDy, p[2]));
 		}
 		sb.append("]}");
 		Files.createDirectories(userDir());

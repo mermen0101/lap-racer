@@ -35,10 +35,44 @@ dependencies {
 // code shared with the backend (protocol, later the track geometry and lap timing): compiled into the mod
 sourceSets.main.java.srcDir 'common/src/main/java'
 
+// the test features kept out of the public repository (folder admin/, not in git): compiled into every build made
+// here, so they work for every player. A clone of the public repository has no admin/: the mod builds without them.
+// Their texts go into the jar encoded (admin/lang/*.json -> assets/laprace/k.bin, read back by the mod).
+if (file('admin').exists()) {
+	sourceSets.main.java.srcDirs 'admin/src/main/java', 'admin/common/src/main/java'
+	def kOut = layout.buildDirectory.dir('generated/k')
+	def kTask = tasks.register('encodeK') {
+		inputs.dir 'admin/lang'
+		outputs.dir kOut
+		doLast {
+			def all = [:]
+			file('admin/lang').eachFileMatch(~/.*\.json/) { f -> all[f.name - '.json'] = new groovy.json.JsonSlurper().parse(f, 'UTF-8') }
+			byte[] plain = groovy.json.JsonOutput.toJson(all).getBytes('UTF-8')
+			byte[] key = 'laprace'.getBytes('UTF-8')
+			byte[] enc = new byte[plain.length]
+			for (int i = 0; i < plain.length; i++) {
+				enc[i] = (byte) (plain[i] ^ key[i % key.length] ^ (i * 31 & 0xFF))
+			}
+			def out = kOut.get().file('assets/laprace/k.bin').asFile
+			out.parentFile.mkdirs()
+			out.bytes = enc
+		}
+	}
+	sourceSets.main.resources.srcDir(kOut)
+	tasks.named('processResources') { dependsOn kTask }
+	// the sources jar: the public sources only (admin/ never leaves this computer as source)
+	tasks.matching { it.name == 'sourcesJar' }.configureEach {
+		dependsOn kTask
+		eachFile { if (it.file.path.replace('\\', '/').contains('/admin/') || it.path.endsWith('k.bin')) it.exclude() }
+	}
+}
+
 loom {
 	runs {
 		client {
 			vmArg "-Xmx3G"
+			// own natives folder: an open normal game locks the shared %TEMP%/lwjgl_<user> copies (fonts then fail)
+			vmArg "-Dorg.lwjgl.system.SharedLibraryExtractPath=${System.getProperty('java.io.tmpdir')}/lwjgl_laprace_dev"
 		}
 	}
 }

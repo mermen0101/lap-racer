@@ -30,7 +30,8 @@ public final class Ghost {
 	private record Sample(float t, double x, double y, double z, float yaw, float s) {
 	}
 
-	private record Lap(double time, List<Sample> samples) {
+	/** dy: the tracks' offset in the world the lap was driven in (its heights are moved by the difference to today's). */
+	private record Lap(double time, List<Sample> samples, double dy) {
 	}
 
 	/** A fake entity id (no server entity has a negative one). */
@@ -46,8 +47,18 @@ public final class Ghost {
 	private Ghost() {
 	}
 
+	/** The ghost boat itself (by the object: a boat being placed has no id yet, asking it for one crashes the game). */
 	public static boolean isGhost(Entity e) {
-		return e != null && e.getId() == ID;
+		return e != null && e == boat;
+	}
+
+	/** An entity's id, or 0 while it has none yet (a boat being placed is checked for room before it gets one). */
+	public static int idOf(Entity e) {
+		try {
+			return e.getId();
+		} catch (IllegalStateException notYet) {
+			return 0;
+		}
 	}
 
 	/** Shown now: on in the settings, a track, not the server's race (fair for everyone there). */
@@ -60,33 +71,94 @@ public final class Ghost {
 		return LapConfig.INSTANCE.ghostWith == LapConfig.GhostWith.RECORD ? record(s.track) : best(s.track.name);
 	}
 
-	// ------------------------------------------------------------------ the track record's lap, from the server
+	// ------------------------------------------------------------------ another driver's lap, from the server
 
+	/** Laps from the server by "track#id" ("track#0": the track record). */
 	private static final Map<String, Lap> RECORD = new java.util.concurrent.ConcurrentHashMap<>();
 	private static final Map<String, Long> RECORD_ASKED = new java.util.concurrent.ConcurrentHashMap<>();
-	/** Whose record the ghost drives (for the HUD), or null. */
+	private static final Map<String, String> RECORD_BY = new java.util.concurrent.ConcurrentHashMap<>();
+	/** Whose lap the ghost drives (for the HUD), or null. */
 	public static volatile String recordBy;
 
-	private static Lap record(Track t) {
+	/** One row of a track's best-laps table: the lap to race against. */
+	public record Pick(long id, String name, long timeMs, int rank) {
+	}
+
+	/** The track's best-laps table (fastest first), once it is here; null while it is asked. */
+	private static final Map<String, List<Pick>> BOARD = new java.util.concurrent.ConcurrentHashMap<>();
+	private static final Map<String, Long> BOARD_ASKED = new java.util.concurrent.ConcurrentHashMap<>();
+
+	/** The table of the track's best laps (asked again after 5 min); empty until the server answers. */
+	public static List<Pick> board(Track t) {
 		long now = System.currentTimeMillis();
-		Long asked = RECORD_ASKED.get(t.name);
-		if ((asked == null || now - asked > 600_000) && dev.laprace.net.Backend.state() == dev.laprace.net.Backend.State.ONLINE) {
-			RECORD_ASKED.put(t.name, now);
+		Long asked = BOARD_ASKED.get(t.name);
+		if ((asked == null || now - asked > 300_000) && dev.laprace.net.Backend.state() == dev.laprace.net.Backend.State.ONLINE) {
+			BOARD_ASKED.put(t.name, now);
 			java.util.concurrent.CompletableFuture.runAsync(() -> {
 				try {
-					byte[] b = dev.laprace.net.Backend.fetch("/api/record-lap?track=" + t.name);
-					com.google.gson.JsonObject o = com.google.gson.JsonParser.parseString(new String(b, java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
-					Lap lap = fromServer(t, o);
-					if (lap != null) {
-						RECORD.put(t.name, lap);
-						recordBy = o.get("name").getAsString();
+					byte[] b = dev.laprace.net.Backend.fetch("/api/leaderboard?track=" + t.name);
+					List<Pick> out = new ArrayList<>();
+					var root = com.google.gson.JsonParser.parseString(new String(b, java.nio.charset.StandardCharsets.UTF_8));
+					var rows = root.isJsonArray() ? root.getAsJsonArray() : root.getAsJsonObject().getAsJsonArray("rows");
+					for (var e : rows) {
+						var o = e.getAsJsonObject();
+						if (o.has("bestId") && !o.get("bestId").isJsonNull()) {
+							out.add(new Pick(o.get("bestId").getAsLong(), o.get("name").getAsString(), o.get("best").getAsLong(), o.get("rank").getAsInt()));
+						}
 					}
+					BOARD.put(t.name, out);
 				} catch (Exception e) {
-					LapRaceClient.LOG.debug("record ghost {}: {}", t.name, e.toString());
+					LapRaceClient.LOG.debug("best laps {}: {}", t.name, e.toString());
 				}
 			});
 		}
-		return RECORD.get(t.name);
+		return BOARD.getOrDefault(t.name, List.of());
+	}
+
+	/** The lap chosen to race against on this track (0: the track record). */
+	public static long chosen(Track t) {
+		Long id = LapConfig.INSTANCE.ghostLaps.get(t.name);
+		return id == null ? 0 : id;
+	}
+
+	public static void choose(Track t, long id) {
+		if (id == 0) {
+			LapConfig.INSTANCE.ghostLaps.remove(t.name);
+		} else {
+			LapConfig.INSTANCE.ghostLaps.put(t.name, id);
+		}
+		LapConfig.save();
+		remove(Minecraft.getInstance().level); // the new lap starts with our next lap
+	}
+
+	private static Lap record(Track t) {
+		long id = chosen(t);
+		String key = t.name + "#" + id;
+		long now = System.currentTimeMillis();
+		Long asked = RECORD_ASKED.get(key);
+		if ((asked == null || now - asked > 600_000) && dev.laprace.net.Backend.state() == dev.laprace.net.Backend.State.ONLINE) {
+			RECORD_ASKED.put(key, now);
+			java.util.concurrent.CompletableFuture.runAsync(() -> {
+				try {
+					byte[] b = dev.laprace.net.Backend.fetch("/api/record-lap?track=" + t.name + (id != 0 ? "&id=" + id : ""));
+					com.google.gson.JsonObject o = com.google.gson.JsonParser.parseString(new String(b, java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+					Lap lap = fromServer(t, o);
+					if (lap != null) {
+						RECORD.put(key, lap);
+						RECORD_BY.put(key, o.get("name").getAsString());
+					}
+				} catch (Exception e) {
+					LapRaceClient.LOG.debug("ghost lap {}: {}", key, e.toString());
+				}
+			});
+		}
+		recordBy = RECORD_BY.get(key);
+		return RECORD.get(key);
+	}
+
+	/** The ghost boat while it drives (for the minimap), or null. */
+	public static Entity shownBoat() {
+		return boat != null && !boat.isRemoved() ? boat : null;
 	}
 
 	/** The server's points (10 a second: ms, x, z, ...) as a ghost lap: the height from the track, the heading from the way it went. */
@@ -116,7 +188,7 @@ public final class Ghost {
 			}
 			out.add(new Sample((float) (a.get(0).getAsDouble() / 50.0), x, t.y[p.idx], z, yaw, (float) s));
 		}
-		return new Lap(o.get("time").getAsDouble() / 1000.0, out);
+		return new Lap(o.get("time").getAsDouble() / 1000.0, out, Track.worldDy());
 	}
 
 	// ------------------------------------------------------------------ recording
@@ -135,7 +207,7 @@ public final class Ghost {
 		}
 		Lap best = best(s.track.name);
 		if (best == null || lapTime < best.time()) {
-			Lap lap = new Lap(lapTime, List.copyOf(rec));
+			Lap lap = new Lap(lapTime, List.copyOf(rec), Track.worldDy());
 			BEST.put(s.track.name, lap);
 			save(s.track.name, lap);
 			LapRaceClient.LOG.info("ghost of {}: {} s ({} samples)", s.track.name, String.format(java.util.Locale.ROOT, "%.3f", lapTime), rec.size());
@@ -177,11 +249,11 @@ public final class Ghost {
 			}
 			boat.setId(ID);
 			boat.noPhysics = true;
-			boat.snapTo(at.x(), at.y(), at.z(), at.yaw(), 0);
+			boat.snapTo(at.x(), at.y() + Track.worldDy() - lap.dy(), at.z(), at.yaw(), 0);
 			level.addEntity(boat);
 		}
 		boat.setOldPosAndRot();
-		boat.setPos(at.x(), at.y(), at.z());
+		boat.setPos(at.x(), at.y() + Track.worldDy() - lap.dy(), at.z());
 		boat.setYRot(at.yaw());
 		boat.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
 		gap = gapAt(lap.samples(), me.s, t, s.track.length);
@@ -252,16 +324,18 @@ public final class Ghost {
 			return null;
 		}
 		try (InputStream in = Files.newInputStream(f); DataInputStream d = new DataInputStream(new java.io.BufferedInputStream(in))) {
-			if (d.readInt() != 1) {
+			int version = d.readInt();
+			if (version != 1 && version != 2) {
 				return null;
 			}
 			double time = d.readDouble();
+			double dy = version >= 2 ? d.readDouble() : 0; // version 1: driven on the map at the files' heights
 			int n = d.readInt();
 			List<Sample> l = new ArrayList<>(n);
 			for (int i = 0; i < n; i++) {
 				l.add(new Sample(d.readFloat(), d.readDouble(), d.readDouble(), d.readDouble(), d.readFloat(), d.readFloat()));
 			}
-			return new Lap(time, List.copyOf(l));
+			return new Lap(time, List.copyOf(l), dy);
 		} catch (IOException e) {
 			LapRaceClient.LOG.warn("ghost of {}: {}", track, e.toString());
 			return null;
@@ -273,8 +347,9 @@ public final class Ghost {
 		try {
 			Files.createDirectories(f.getParent());
 			try (OutputStream out = Files.newOutputStream(f); DataOutputStream d = new DataOutputStream(new java.io.BufferedOutputStream(out))) {
-				d.writeInt(1);
+				d.writeInt(2);
 				d.writeDouble(lap.time());
+				d.writeDouble(lap.dy());
 				d.writeInt(lap.samples().size());
 				for (Sample s : lap.samples()) {
 					d.writeFloat(s.t());

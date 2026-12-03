@@ -19,7 +19,7 @@ import net.minecraft.world.phys.Vec3;
  *   <li>fuel 384, virtual: burnt by the distance driven, more on the throttle than coasting (a full tank lasts
  *       about 27 km flat out at a rate of 1, see {@link #fuelRate()}); filled standing still on a pit box (black or
  *       yellow concrete), a full tank in {@link #REFILL_S} s. Empty: the engine sputters, a quarter of its power.
- *       Odometer: distance driven.</li>
+ *       Odometer: distance driven, kept across games ({@link Odometer}).</li>
  * </ul>
  */
 public final class Engine {
@@ -32,11 +32,8 @@ public final class Engine {
 	private static final double[] GEAR_TOP = {8, 15, 22, 30, 38, 47, 57, 72.7};
 	private static final double DOWN_MARGIN = 1.5;
 	public static final int MAX_FUEL = 384;
-	/**
-	 * Fuel per block at full throttle, at a rate of 1: a full tank lasts ~27 km flat out (~30 at a race's pace), so 40
-	 * laps of the league's season-10 track (ppl10, 1.98 km; "racer", 1.61 km) take two stops, as they did then.
-	 */
-	private static final double BURN_PER_BLOCK = MAX_FUEL / 27000.0;
+	// fuel burns by common.FuelModel: a full tank lasts ~27 km flat out (~30 at a race's pace), so 40 laps of the
+	// league's season-10 track (ppl10, 1.98 km; "racer", 1.61 km) take two stops, as they did then
 	/** A full tank standing in the box (s); the automatic pit stop waits as long for an empty one. */
 	public static final double REFILL_S = 6;
 
@@ -69,8 +66,6 @@ public final class Engine {
 	public static boolean fuelOn() {
 		return (LapConfig.INSTANCE.fuel || ServerRace.fuelRule()) && !IceRacerLink.present();
 	}
-	/** Kilometres driven since the game started. */
-	public static double odometerKm;
 	public static boolean inBoat;
 	/** Throttle and brake as the driver (or the autopilot) gives them, 0..1, for the pedal bars. */
 	public static double throttle;
@@ -113,7 +108,7 @@ public final class Engine {
 		}
 		Vec3 v = boat.getDeltaMovement();
 		double speed = Math.hypot(v.x, v.z) * 20; // m/s
-		odometerKm += speed / 20 / 1000;
+		Odometer.add(speed / 20 / 1000);
 		boolean water = boat.isInWater();
 
 		// gears: by speed band (one step a tick)
@@ -154,10 +149,10 @@ public final class Engine {
 				pit = st.is(net.minecraft.world.level.block.Blocks.CONCRETE.black()) || st.is(net.minecraft.world.level.block.Blocks.CONCRETE.yellow());
 			}
 		}
-		if (pit && blocks < 0.05) {
+		if (pit && blocks < 0.05 && !Cruise.crewStop()) { // (a crew's stop: they pour it, the server says how much)
 			fuel = Math.min(MAX_FUEL, fuel + MAX_FUEL / (REFILL_S * 20)); // standing in the box: filling up
 		} else {
-			fuel = Math.max(0, fuel - blocks * BURN_PER_BLOCK * (0.35 + 0.65 * throttle) * fuelRate());
+			fuel = Math.max(0, fuel - dev.laprace.common.FuelModel.burn(blocks, throttle, fuelRate()) * MAX_FUEL / 100); // (the server counts it the same)
 		}
 	}
 

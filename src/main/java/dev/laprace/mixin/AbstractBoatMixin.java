@@ -40,24 +40,33 @@ public abstract class AbstractBoatMixin {
 		ci.cancel();
 	}
 
+	/**
+	 * W's push (vanilla 0.04 a tick) for the boat we ride, times what changes it: a build's extras, the engine's damage,
+	 * the items. Only boats this client drives run controlBoat.
+	 */
+	@org.spongepowered.asm.mixin.injection.ModifyConstant(method = "controlBoat", constant = @org.spongepowered.asm.mixin.injection.Constant(floatValue = 0.04F), require = 1)
+	private float laprace$push(float push) {
+		return push * dev.laprace.Extra.get().push() * dev.laprace.net.Breakdown.thrust() * dev.laprace.net.Inventory.thrust();
+	}
+
 	/** The ghost (one's best lap, a client-only boat): nothing touches it, it touches nothing. */
 	@Inject(method = "canCollideWith", at = @At("HEAD"), cancellable = true)
 	private void laprace$ghostCollide(net.minecraft.world.entity.Entity other, org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> cir) {
-		if (dev.laprace.Ghost.isGhost((AbstractBoat) (Object) this) || dev.laprace.Ghost.isGhost(other)) {
+		if (dev.laprace.Ghost.isGhost((AbstractBoat) (Object) this) || dev.laprace.Ghost.isGhost(other) || dev.laprace.Trainer.isBot((AbstractBoat) (Object) this) || dev.laprace.Trainer.isBot(other)) {
 			cir.setReturnValue(false);
 		}
 	}
 
 	@Inject(method = "canBeCollidedWith", at = @At("HEAD"), cancellable = true)
 	private void laprace$ghostSolid(net.minecraft.world.entity.Entity other, org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> cir) {
-		if (dev.laprace.Ghost.isGhost((AbstractBoat) (Object) this)) {
+		if (dev.laprace.Ghost.isGhost((AbstractBoat) (Object) this) || dev.laprace.Trainer.isBot((AbstractBoat) (Object) this)) {
 			cir.setReturnValue(false);
 		}
 	}
 
 	@Inject(method = {"isPushable", "isPickable"}, at = @At("HEAD"), cancellable = true)
 	private void laprace$ghostPush(org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> cir) {
-		if (dev.laprace.Ghost.isGhost((AbstractBoat) (Object) this)) {
+		if (dev.laprace.Ghost.isGhost((AbstractBoat) (Object) this) || dev.laprace.Trainer.isBot((AbstractBoat) (Object) this)) {
 			cir.setReturnValue(false);
 		}
 	}
@@ -71,6 +80,9 @@ public abstract class AbstractBoatMixin {
 		Analog.hooked = true;
 		float steer = Math.clamp(Analog.steer, -1f, 1f);
 		float f = Math.clamp(Analog.accel, -0.005f, 0.04f);
+		if (f > 0.005f) {
+			f *= dev.laprace.Extra.get().push() * dev.laprace.net.Breakdown.thrust() * dev.laprace.net.Inventory.thrust(); // a build's extras (1 when none), the engine's damage
+		}
 		boolean dry = dev.laprace.Engine.empty();
 		if (dry) {
 			f = 0f; // an empty tank: steering alone

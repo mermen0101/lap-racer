@@ -18,25 +18,35 @@ import java.util.Map;
 public final class Ui {
 	/**
 	 * A look for the screens: colours, how round the corners are, slanted titles, the card's trim (0 plain, 1 a red and
-	 * white stripe along its top, 2 a glowing edge).
+	 * white stripe along its top), the text on the accent, the background inside the cards (0 none, 1 the routes, 2 the
+	 * routes and soft glows), a shadow under the cards, and the drawing style (SMOOTH, FLAT: square and flat as a timing
+	 * screen).
 	 */
 	public record Theme(String key, int scrim, int card, int card2, int card3, int line, int fg, int muted, int dim, int accent,
-			int accentHi, float round, boolean slant, int trim) {
+			int accentHi, float round, boolean slant, int trim, int onAccent, int backdrop, boolean shadow, int look) {
 	}
+
+	public static final int SMOOTH = 0, FLAT = 1;
 
 	public static final Theme[] THEMES = {
 			new Theme("graphite", 0xC80A0B0D, 0xF01A1D21, 0xFF22262B, 0xFF2C3137, 0xFF2E3238, 0xFFECEEF1, 0xFF9AA1AB, 0xFF6B7280,
-					0xFFE8302A, 0xFFFF4B44, 1f, true, 0),
+					0xFFE8302A, 0xFFFF4B44, 0.6f, false, 0, 0xFFFFFFFF, 1, true, SMOOTH),
 			new Theme("track", 0xD0050506, 0xF60C0D0F, 0xFF16181B, 0xFF22252A, 0xFF2A2D32, 0xFFF4F5F6, 0xFF8E949C, 0xFF5E646C,
-					0xFFE10600, 0xFFFF2A1F, 0.25f, true, 2),
+					0xFFE10600, 0xFFFF2A1F, 0.6f, false, 0, 0xFFFFFFFF, 1, true, SMOOTH),
 			new Theme("glass", 0xA0060A12, 0xB8162030, 0xC0223048, 0xD02C3C58, 0x704A86C8, 0xFFEAF4FF, 0xFF9DB4CC, 0xFF6A819A,
-					0xFF2FA8FF, 0xFF66C3FF, 1.5f, true, 2),
+					0xFF2FA8FF, 0xFF66C3FF, 0.6f, false, 0, 0xFFFFFFFF, 1, true, SMOOTH),
 			new Theme("light", 0x900A0B0D, 0xF6F4F5F7, 0xFFFFFFFF, 0xFFDDE1E6, 0xFFD3D7DC, 0xFF15171A, 0xFF5F6670, 0xFF9AA1AB,
-					0xFFE8302A, 0xFFFF4B44, 1f, true, 0),
+					0xFFE8302A, 0xFFFF4B44, 0.6f, false, 0, 0xFFFFFFFF, 1, true, SMOOTH),
+			// a timing screen on the pit wall: black, the yellow of the timing sheets
+			new Theme("pitwall", 0xD8000000, 0xFA0B0C0E, 0xFF15171A, 0xFF202327, 0xFF2A2D31, 0xFFF2F2F2, 0xFF9BA0A6, 0xFF61666C,
+					0xFFF5C518, 0xFFFFD84A, 0.6f, false, 0, 0xFF0B0C0E, 1, true, SMOOTH),
+			// PepeLand's site: zinc and teal
+			new Theme("pepeland", 0xC009090B, 0xF809090B, 0xFF18181B, 0xFF27272A, 0xFF27272A, 0xFFFAFAFA, 0xFFA1A1AA, 0xFF71717A,
+					0xFF14B8A6, 0xFF2DD4BF, 0.6f, false, 0, 0xFF042F2E, 1, true, SMOOTH),
 	};
 
 	public static Theme theme = THEMES[0];
-	public static int SCRIM, CARD, CARD2, CARD3, LINE, FG, MUTED, DIM, ACCENT, ACCENT_HI;
+	public static int SCRIM, CARD, CARD2, CARD3, LINE, FG, MUTED, DIM, ACCENT, ACCENT_HI, ON_ACCENT;
 	public static final int GOLD = 0xFFFFC21A;
 	public static final int GREEN = 0xFF3FB950;
 
@@ -64,6 +74,7 @@ public final class Ui {
 		DIM = t.dim();
 		ACCENT = t.accent();
 		ACCENT_HI = t.accentHi();
+		ON_ACCENT = t.onAccent();
 	}
 
 	private record Key(int w, int h, int r, int ring, int kind) {
@@ -160,18 +171,30 @@ public final class Ui {
 
 	/** A card; routes false: its background without the routes (a card that shows a map of its own). */
 	public static void card(GuiGraphicsExtractor g, float x, float y, float w, float h, double k, boolean routes) {
-		shadow(g, x, y, w, h, 14, k);
+		card(g, x, y, w, h, k, routes, true);
+	}
+
+	/** A card with no background at all (backdrop false): a window of plain text to read. */
+	public static void plainCard(GuiGraphicsExtractor g, float x, float y, float w, float h, double k) {
+		card(g, x, y, w, h, k, false, false);
+	}
+
+	private static void card(GuiGraphicsExtractor g, float x, float y, float w, float h, double k, boolean routes, boolean backdrop) {
+		if (theme.shadow()) {
+			shadow(g, x, y, w, h, theme.look() == FLAT ? 6 : 10, k);
+		}
 		fill(g, x, y, w, h, 8, CARD, k);
-		Backdrop.draw(g, x, y, w, h, k, routes);
-		ring(g, x, y, w, h, 8, theme.trim() == 2 ? 0.9f : 0.6f, LINE, k);
-		if (theme.trim() == 1) {
+		if (backdrop && theme.backdrop() > 0) {
+			Backdrop.draw(g, x, y, w, h, k, routes);
+		}
+		ring(g, x, y, w, h, 8, 0.6f, LINE, k);
+		if (theme.look() == FLAT) {
+			// a timing screen's bar along the top
+			g.fill(Math.round(x), Math.round(y), Math.round(x + w), Math.round(y) + 1, ACCENT);
+		} else if (theme.trim() == 1) {
 			// a red stripe along the top, a short white one after it (slanted ends)
 			slanted(g, x + 10, y, 64, 2.4f, ACCENT, k);
 			slanted(g, x + 78, y, 16, 2.4f, 0xFFFFFFFF, k);
-		} else if (theme.trim() == 2) {
-			// a glow along the top edge, in the theme's accent
-			fill(g, x + 14, y, w - 28, 1.2f, 0.6f, ACCENT & 0x00FFFFFF | 0xB0000000, k);
-			fill(g, x + 40, y - 0.6f, w - 80, 2.4f, 1.2f, ACCENT & 0x00FFFFFF | 0x30000000, k);
 		}
 	}
 
@@ -197,6 +220,13 @@ public final class Ui {
 	 */
 	public static double title(GuiGraphicsExtractor g, String s, String font, double cap, float x, float y, int align, int color, double k) {
 		String t = s.toUpperCase(java.util.Locale.ROOT).trim();
+		if (!theme.slant()) {
+			// a plain title: one colour, a short accent bar under it
+			double w = text(g, t, font, cap, x, y, -1, color, k);
+			fill(g, x, (float) (y + cap + 2.6), 14, 1.6f, 0.8f, ACCENT, k);
+			return w;
+		}
+		// the site's: slanted, its last word (or a long word's end) in the accent, two stripes under it
 		int cut = t.lastIndexOf(' ');
 		if (cut < 0) {
 			cut = t.length() > 5 ? (int) Math.ceil(t.length() * 0.5) : 0;
@@ -207,11 +237,9 @@ public final class Ui {
 		g.pose().pushMatrix();
 		g.pose().translate(x, y);
 		// the slant baked into the letters (smooth), not the quad skewed (stepped edges)
-		double sl = theme.slant() ? 0.2 : 0;
-		double wa = a.isEmpty() ? 0 : Labels.drawSlanted(g, a, font, cap, sl, 0, 0, -1, color, k);
-		double wb = Labels.drawSlanted(g, b, font, cap, sl, (float) wa, 0, -1, ACCENT, k);
+		double wa = a.isEmpty() ? 0 : Labels.drawSlanted(g, a, font, cap, 0.2, 0, 0, -1, color, k);
+		double wb = Labels.drawSlanted(g, b, font, cap, 0.2, (float) wa, 0, -1, ACCENT, k);
 		g.pose().popMatrix();
-		// the stripes: a long one and a short, fainter one
 		float sy = (float) (y + cap + 2.6);
 		slanted(g, x, sy, 34, 2.2f, ACCENT, k);
 		slanted(g, x + 37, sy, 10, 2.2f, Ui.mix(ACCENT, FG, 0.35f), k);
