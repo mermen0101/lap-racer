@@ -82,6 +82,7 @@
 ## Авторы и лицензии
 
 - Код мода: лицензия [MIT](LICENSE).
+- Код написан вместе с [Claude](https://claude.com) (Anthropic).
 - Модели болида F1 и машины безопасности: **CoBeHok**.
 - Звук двигателя: движок «tsp» из [Stunt Rally 3](https://github.com/stuntrally/stuntrally3), записал CryHam, лицензия [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/); звуки доработаны для Lap Race. Турбина, сброс давления и стартер синтезированы для Lap Race.
 - Шрифты [Inter](https://github.com/rsms/inter) и [Michroma](https://github.com/googlefonts/Michroma-font): лицензия SIL Open Font License 1.1 (тексты в `assets/laprace/licenses`).
@@ -101,7 +102,7 @@
 
 If the online features cannot reach the server (common in Russia), set **Proxy** in the mod's settings to *System* or to your own HTTP proxy address.
 
-Code: MIT. Car models: CoBeHok. Engine sound: Stunt Rally 3 by CryHam (CC-BY-4.0). Fonts: Inter and Michroma (OFL 1.1).
+Code: MIT, written together with [Claude](https://claude.com) (Anthropic). Car models: CoBeHok. Engine sound: Stunt Rally 3 by CryHam (CC-BY-4.0). Fonts: Inter and Michroma (OFL 1.1).
 
 ### Data and online
 
